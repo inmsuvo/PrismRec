@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
@@ -37,7 +38,7 @@ public final class RecordingService extends Service {
     private static final int NOTIF_ID = 1042;
 
     public interface StatusListener {
-        void onStatusChanged(boolean recording, boolean paused, long elapsedMs, float zoom, String lastFile);
+        void onStatusChanged(boolean recording, boolean paused, long elapsedMs, float zoom, String lastFile, String lastError);
     }
 
     private static volatile StatusListener statusListener;
@@ -46,6 +47,7 @@ public final class RecordingService extends Service {
     private static volatile long elapsedMsActive = 0L;
     private static volatile float zoomActive = 1.0f;
     private static volatile String lastSavedFile = "";
+    private static volatile String lastErrorMsg = "";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ScreenRecorderEngine engine;
@@ -55,7 +57,7 @@ public final class RecordingService extends Service {
     public static void setStatusListener(StatusListener listener) {
         statusListener = listener;
         if (listener != null) {
-            listener.onStatusChanged(recordingActive, pausedActive, elapsedMsActive, zoomActive, lastSavedFile);
+            listener.onStatusChanged(recordingActive, pausedActive, elapsedMsActive, zoomActive, lastSavedFile, lastErrorMsg);
         }
     }
 
@@ -95,6 +97,8 @@ public final class RecordingService extends Service {
             if (resultCode != 0 && resultData != null) {
                 startRecording(resultCode, resultData);
             } else {
+                lastErrorMsg = "MediaProjection permission data missing";
+                notifyListener();
                 stopSelf();
             }
         }
@@ -102,28 +106,42 @@ public final class RecordingService extends Service {
     }
 
     private void startRecording(int resultCode, Intent resultData) {
+        lastErrorMsg = "";
         activeConfig = new ConfigStore(this).load();
         boolean hasAudioPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED;
 
         Notification notif = buildNotification(false);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-            if (hasAudioPerm && (activeConfig.recordMicAudio || activeConfig.recordInternalAudio)) {
-                fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+                if (hasAudioPerm && (activeConfig.recordMicAudio || activeConfig.recordInternalAudio)) {
+                    fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                }
+                startForeground(NOTIF_ID, notif, fgsType);
+            } else {
+                startForeground(NOTIF_ID, notif);
             }
-            startForeground(NOTIF_ID, notif, fgsType);
-        } else {
-            startForeground(NOTIF_ID, notif);
+        } catch (Throwable t) {
+            lastErrorMsg = "Foreground service error: " + t.getMessage();
+            notifyListener();
+            Toast.makeText(this, lastErrorMsg, Toast.LENGTH_LONG).show();
+            stopSelf();
+            return;
         }
 
         MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (mpm == null) {
+            lastErrorMsg = "MediaProjectionManager unavailable";
+            notifyListener();
             stopSelf();
             return;
         }
         MediaProjection projection = mpm.getMediaProjection(resultCode, resultData);
         if (projection == null) {
+            lastErrorMsg = "Failed to acquire MediaProjection token";
+            notifyListener();
+            Toast.makeText(this, lastErrorMsg, Toast.LENGTH_LONG).show();
             stopSelf();
             return;
         }
@@ -134,6 +152,7 @@ public final class RecordingService extends Service {
                 recordingActive = true;
                 pausedActive = false;
                 elapsedMsActive = 0L;
+                lastErrorMsg = "";
                 notifyListener();
                 mainHandler.post(() -> {
                     overlay = new FloatingOverlayController(RecordingService.this, new FloatingOverlayController.Actions() {
@@ -179,11 +198,16 @@ public final class RecordingService extends Service {
                 recordingActive = false;
                 pausedActive = false;
                 zoomActive = 1.0f;
-                if (error == null && outputFile != null) {
+                if (error != null && !error.isEmpty()) {
+                    lastErrorMsg = error;
+                } else if (outputFile != null) {
                     lastSavedFile = outputFile.getName();
                 }
                 notifyListener();
                 mainHandler.post(() -> {
+                    if (error != null && !error.isEmpty()) {
+                        Toast.makeText(RecordingService.this, "Capture error: " + error, Toast.LENGTH_LONG).show();
+                    }
                     if (overlay != null) {
                         overlay.hide();
                         overlay = null;
@@ -220,7 +244,7 @@ public final class RecordingService extends Service {
         StatusListener l = statusListener;
         if (l != null) {
             mainHandler.post(() -> l.onStatusChanged(
-                recordingActive, pausedActive, elapsedMsActive, zoomActive, lastSavedFile));
+                recordingActive, pausedActive, elapsedMsActive, zoomActive, lastSavedFile, lastErrorMsg));
         }
     }
 
@@ -239,7 +263,7 @@ public final class RecordingService extends Service {
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_record)
-            .setContentTitle("PrismRec Studio Active")
+            .setContentTitle("PrismRec Active")
             .setContentText(isPaused ? "Recording paused" : "Capturing 1080p hardware stream")
             .setOngoing(true)
             .setContentIntent(openPi)

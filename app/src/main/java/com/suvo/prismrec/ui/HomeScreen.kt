@@ -1,8 +1,18 @@
 package com.suvo.prismrec.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,23 +30,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suvo.prismrec.core.RecorderConfig
@@ -48,6 +58,7 @@ data class StudioUiState(
     val isPaused: Boolean = false,
     val elapsedMs: Long = 0L,
     val currentZoom: Float = 1.0f,
+    val lastError: String = "",
     val shizukuReady: Boolean = false,
     val accessibilityReady: Boolean = false,
     val overlayReady: Boolean = false,
@@ -67,6 +78,14 @@ fun HomeScreen(
     onPlayFile: (File) -> Unit,
     onDeleteFile: (File) -> Unit
 ) {
+    val infinite = rememberInfiniteTransition(label = "tally")
+    val tallyAlpha by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+        label = "tallyAlpha"
+    )
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -80,18 +99,24 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
-                        text = "PrismRec Studio",
+                        text = "PrismRec",
                         color = PrismTokens.TextPrimary,
-                        fontSize = 22.sp,
+                        fontFamily = PrismFonts.Display,
+                        fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.3).sp
+                        letterSpacing = (-0.6).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "1080p Native OpenGL ES · Smooth Cursor Engine",
+                        text = "Native OpenGL ES · Smooth Cursor",
                         color = PrismTokens.TextSecondary,
-                        fontSize = 12.sp
+                        fontFamily = PrismFonts.Body,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 val resText = when (config.resolutionPreset) {
@@ -101,17 +126,43 @@ fun HomeScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(PrismTokens.SurfaceElevated)
-                        .border(1.dp, PrismTokens.Border, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(PrismTokens.SurfaceRaised)
+                        .border(1.dp, PrismTokens.Hairline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = "$resText · ${config.fps}fps",
-                        color = PrismTokens.Accent,
+                        color = PrismTokens.Amber,
+                        fontFamily = PrismFonts.Mono,
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        item {
+            AnimatedVisibility(
+                visible = state.lastError.isNotBlank(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PrismTokens.Accent.copy(alpha = 0.14f))
+                        .border(1.dp, PrismTokens.Accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = state.lastError,
+                        color = PrismTokens.TextPrimary,
+                        fontFamily = PrismFonts.Body,
+                        fontSize = 12.sp
                     )
                 }
             }
@@ -124,88 +175,137 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = if (state.isRecording) {
-                                if (state.isPaused) "PAUSED" else "RECORDING LIVE"
-                            } else {
-                                "READY TO CAPTURE"
-                            },
-                            color = if (state.isRecording) PrismTokens.RecordRed else PrismTokens.TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .graphicsLayer {
+                                        alpha = if (state.isRecording && !state.isPaused) tallyAlpha else 1f
+                                    }
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            state.isRecording && !state.isPaused -> PrismTokens.Accent
+                                            state.isPaused -> PrismTokens.Amber
+                                            else -> PrismTokens.TextSecondary
+                                        }
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = when {
+                                    state.isRecording && state.isPaused -> "PAUSED"
+                                    state.isRecording -> "RECORDING LIVE"
+                                    else -> "STANDBY"
+                                },
+                                color = if (state.isRecording) PrismTokens.Accent else PrismTokens.TextSecondary,
+                                fontFamily = PrismFonts.Mono,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.2.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = formatDuration(state.elapsedMs),
                             color = PrismTokens.TextPrimary,
-                            fontSize = 32.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
+                            fontFamily = PrismFonts.Mono,
+                            fontSize = 36.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    if (state.isRecording) {
+                    AnimatedVisibility(
+                        visible = state.isRecording,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(PrismTokens.Accent.copy(alpha = 0.14f))
+                                .background(PrismTokens.SurfaceRaised)
+                                .border(1.dp, PrismTokens.Hairline, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = String.format(Locale.US, "ZOOM %.2fx", state.currentZoom),
-                                color = PrismTokens.Accent,
+                                text = String.format(Locale.US, "%.2fx", state.currentZoom),
+                                color = PrismTokens.Amber,
+                                fontFamily = PrismFonts.Mono,
                                 fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+
+                val ctaBg by animateColorAsState(
+                    targetValue = if (state.isRecording) PrismTokens.SurfaceRaised else PrismTokens.Accent,
+                    animationSpec = tween(220),
+                    label = "ctaBg"
+                )
+                val ctaBorder by animateColorAsState(
+                    targetValue = if (state.isRecording) PrismTokens.Accent else Color.Transparent,
+                    animationSpec = tween(220),
+                    label = "ctaBorder"
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = onStartOrStop,
-                        modifier = Modifier.weight(1f).height(50.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.isRecording) PrismTokens.SurfaceElevated else PrismTokens.RecordRed,
-                            contentColor = Color.White
-                        )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(ctaBg)
+                            .border(1.dp, ctaBorder, RoundedCornerShape(13.dp))
+                            .bounceClick(scaleDown = 0.97f, onClick = onStartOrStop),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             imageVector = if (state.isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
-                            tint = if (state.isRecording) PrismTokens.RecordRed else Color.White
+                            tint = if (state.isRecording) PrismTokens.Accent else Color.White
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (state.isRecording) "Stop Recording" else "Start Recording",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = if (state.isRecording) "Stop Capture" else "Start Recording",
+                            color = Color.White,
+                            fontFamily = PrismFonts.Display,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
-                    if (state.isRecording) {
-                        Button(
-                            onClick = onTogglePause,
-                            modifier = Modifier.height(50.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = PrismTokens.SurfaceElevated,
-                                contentColor = PrismTokens.TextPrimary
-                            )
+                    AnimatedVisibility(visible = state.isRecording) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(PrismTokens.SurfaceRaised)
+                                .border(1.dp, PrismTokens.Hairline, RoundedCornerShape(13.dp))
+                                .bounceClick(onClick = onTogglePause),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = if (state.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                contentDescription = "Pause",
+                                tint = PrismTokens.TextPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -216,27 +316,27 @@ fun HomeScreen(
         item {
             PrismPanel {
                 PrismSectionTitle(
-                    title = "Touch & Overlay Engine",
-                    subtitle = "Enable Shizuku for pixel-exact cursor tracking, or Accessibility as fallback"
+                    title = "Input & Overlay Status",
+                    subtitle = "Shizuku for pixel-exact touch stream, Accessibility as fallback"
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     StatusBadgeButton(
-                        label = if (state.shizukuReady) "Shizuku ON" else "Setup Shizuku",
+                        label = if (state.shizukuReady) "Shizuku" else "Shizuku",
                         active = state.shizukuReady,
                         onClick = onRequestShizuku,
                         modifier = Modifier.weight(1f)
                     )
                     StatusBadgeButton(
-                        label = if (state.accessibilityReady) "Access ON" else "Accessibility",
+                        label = "Access",
                         active = state.accessibilityReady,
                         onClick = onOpenAccessibility,
                         modifier = Modifier.weight(1f)
                     )
                     StatusBadgeButton(
-                        label = if (state.overlayReady) "Overlay ON" else "Overlay",
+                        label = "Overlay",
                         active = state.overlayReady,
                         onClick = onRequestOverlay,
                         modifier = Modifier.weight(1f)
@@ -248,8 +348,8 @@ fun HomeScreen(
         item {
             PrismPanel {
                 PrismSectionTitle(
-                    title = "Quick Presets",
-                    subtitle = "One-tap studio profiles"
+                    title = "Studio Profiles",
+                    subtitle = "Switch presets or toggle live modules"
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -275,26 +375,24 @@ fun HomeScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                PrismDivider()
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PrismOptionChip(
-                        label = if (config.cursorEnabled) "Cursor: ON" else "Cursor: OFF",
+                        label = if (config.cursorEnabled) "Cursor · ON" else "Cursor · OFF",
                         selected = config.cursorEnabled,
-                        onClick = {
-                            onConfigChange(config.copy().apply { cursorEnabled = !cursorEnabled })
-                        },
+                        accent = PrismTokens.Success,
+                        onClick = { onConfigChange(config.copy().apply { cursorEnabled = !cursorEnabled }) },
                         modifier = Modifier.weight(1f)
                     )
                     PrismOptionChip(
-                        label = if (config.autoZoomEnabled) "Auto-Zoom: ON" else "Auto-Zoom: OFF",
+                        label = if (config.autoZoomEnabled) "Zoom · ON" else "Zoom · OFF",
                         selected = config.autoZoomEnabled,
-                        onClick = {
-                            onConfigChange(config.copy().apply { autoZoomEnabled = !autoZoomEnabled })
-                        },
+                        accent = PrismTokens.Success,
+                        onClick = { onConfigChange(config.copy().apply { autoZoomEnabled = !autoZoomEnabled }) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -306,19 +404,17 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PrismOptionChip(
-                        label = if (config.liveDrawEnabled) "Live Draw: ON" else "Live Draw: OFF",
+                        label = if (config.liveDrawEnabled) "Draw · ON" else "Draw · OFF",
                         selected = config.liveDrawEnabled,
-                        onClick = {
-                            onConfigChange(config.copy().apply { liveDrawEnabled = !liveDrawEnabled })
-                        },
+                        accent = PrismTokens.Success,
+                        onClick = { onConfigChange(config.copy().apply { liveDrawEnabled = !liveDrawEnabled }) },
                         modifier = Modifier.weight(1f)
                     )
                     PrismOptionChip(
-                        label = if (config.studioCanvasEnabled) "Canvas: ON" else "Canvas: OFF",
+                        label = if (config.studioCanvasEnabled) "Canvas · ON" else "Canvas · OFF",
                         selected = config.studioCanvasEnabled,
-                        onClick = {
-                            onConfigChange(config.copy().apply { studioCanvasEnabled = !studioCanvasEnabled })
-                        },
+                        accent = PrismTokens.Success,
+                        onClick = { onConfigChange(config.copy().apply { studioCanvasEnabled = !studioCanvasEnabled }) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -326,21 +422,34 @@ fun HomeScreen(
         }
 
         item {
-            Text(
-                text = "Recent Recordings (${state.recordings.size})",
-                color = PrismTokens.TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Captures",
+                    color = PrismTokens.TextPrimary,
+                    fontFamily = PrismFonts.Display,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${state.recordings.size} clips",
+                    color = PrismTokens.TextSecondary,
+                    fontFamily = PrismFonts.Mono,
+                    fontSize = 11.sp
+                )
+            }
         }
 
         if (state.recordings.isEmpty()) {
             item {
                 PrismPanel {
                     Text(
-                        text = "No recordings yet. Tap Start Recording to create your first 1080p studio capture.",
+                        text = "No captures yet. Hit Start Recording to create your first 1080p clip.",
                         color = PrismTokens.TextSecondary,
+                        fontFamily = PrismFonts.Body,
                         fontSize = 13.sp
                     )
                 }
@@ -353,18 +462,22 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
                                 text = file.name,
                                 color = PrismTokens.TextPrimary,
+                                fontFamily = PrismFonts.Body,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = String.format(Locale.US, "%.1f MB", file.length() / (1024f * 1024f)),
                                 color = PrismTokens.TextSecondary,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = PrismFonts.Mono,
+                                fontSize = 11.sp
                             )
                         }
                         Row {
@@ -372,14 +485,14 @@ fun HomeScreen(
                                 Icon(
                                     imageVector = Icons.Default.PlayArrow,
                                     contentDescription = "Play",
-                                    tint = PrismTokens.Accent
+                                    tint = PrismTokens.TextPrimary
                                 )
                             }
                             IconButton(onClick = { onDeleteFile(file) }) {
                                 Icon(
-                                    imageVector = Icons.Default.Delete,
+                                    imageVector = Icons.Default.DeleteOutline,
                                     contentDescription = "Delete",
-                                    tint = PrismTokens.RecordRed
+                                    tint = PrismTokens.Accent
                                 )
                             }
                         }
@@ -397,14 +510,23 @@ private fun StatusBadgeButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dotColor = if (active) PrismTokens.Success else PrismTokens.Warning
+    val dotColor by animateColorAsState(
+        targetValue = if (active) PrismTokens.Success else PrismTokens.Amber,
+        animationSpec = tween(200),
+        label = "dotColor"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) PrismTokens.Success.copy(alpha = 0.45f) else PrismTokens.Hairline,
+        animationSpec = tween(200),
+        label = "badgeBorder"
+    )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(PrismTokens.SurfaceElevated)
-            .border(1.dp, if (active) PrismTokens.Success.copy(alpha = 0.4f) else PrismTokens.Border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
+            .background(PrismTokens.SurfaceRaised)
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+            .bounceClick(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -418,8 +540,12 @@ private fun StatusBadgeButton(
         Text(
             text = label,
             color = PrismTokens.TextPrimary,
+            fontFamily = PrismFonts.Body,
             fontSize = 11.sp,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -18,8 +18,12 @@ import android.media.MediaMuxer;
 import android.media.MediaRecorder;
 import android.media.projection.MediaProjection;
 import android.net.Uri;
+import android.opengl.Matrix;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.DisplayMetrics;
 import android.view.Surface;
@@ -46,12 +50,15 @@ public final class ScreenRecorderEngine {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean paused = new AtomicBoolean(false);
+    private final AtomicBoolean frameAvailable = new AtomicBoolean(false);
     private final Object muxerLock = new Object();
 
     private MediaProjection mediaProjection;
+    private MediaProjection.Callback projectionCallback;
     private VirtualDisplay virtualDisplay;
     private NativeEngine nativeEngine;
     private SurfaceTexture surfaceTexture;
+    private HandlerThread frameCallbackThread;
     private Surface inputSurface;
 
     private MediaCodec videoCodec;
@@ -73,7 +80,6 @@ public final class ScreenRecorderEngine {
     private File outputFile;
     private long pauseStartNs = 0L;
     private long totalPausedNs = 0L;
-    private long recordingStartMs = 0L;
 
     public ScreenRecorderEngine(Context context, RecorderConfig config, Callback callback) {
         this.context = context.getApplicationContext();
@@ -98,6 +104,14 @@ public final class ScreenRecorderEngine {
         this.mediaProjection = projection;
         this.audioEnabled = hasAudioPermission && (config.recordInternalAudio || config.recordMicAudio);
 
+        projectionCallback = new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                stop();
+            }
+        };
+        mediaProjection.registerCallback(projectionCallback, new Handler(Looper.getMainLooper()));
+
         resolveOutputSize();
         String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         File dir = new File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "PrismRec");
@@ -106,7 +120,6 @@ public final class ScreenRecorderEngine {
 
         telemetry = new TelemetryLogger();
         telemetry.start();
-        recordingStartMs = System.currentTimeMillis();
 
         renderThread = new Thread(() -> runVideoPipeline(hasAudioPermission), "PrismRec-Render");
         renderThread.start();
@@ -201,12 +214,17 @@ public final class ScreenRecorderEngine {
             nativeEngine = new NativeEngine();
             int oesTexId = nativeEngine.initSurface(encoderSurface, outWidth, outHeight);
             if (oesTexId <= 0) {
-                throw new IllegalStateException("OpenGL compositor initialization failed");
+                throw new IllegalStateException("OpenGL ES compositor init failed");
             }
             nativeEngine.applyConfig(config);
 
+            frameCallbackThread = new HandlerThread("PrismRec-SurfaceCB");
+            frameCallbackThread.start();
+            Handler cbHandler = new Handler(frameCallbackThread.getLooper());
+
             surfaceTexture = new SurfaceTexture(oesTexId);
             surfaceTexture.setDefaultBufferSize(outWidth, outHeight);
+            surfaceTexture.setOnFrameAvailableListener(st -> frameAvailable.set(true), cbHandler);
             inputSurface = new Surface(surfaceTexture);
 
             virtualDisplay = mediaProjection.createVirtualDisplay(
@@ -217,7 +235,7 @@ public final class ScreenRecorderEngine {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 inputSurface,
                 null,
-                null
+                cbHandler
             );
 
             touchCapture = new TouchCaptureManager(new TouchCaptureManager.Callback() {
@@ -266,6 +284,7 @@ public final class ScreenRecorderEngine {
             }
 
             float[] texMatrix = new float[16];
+            Matrix.setIdentityM(texMatrix, 0);
             MediaCodec.BufferInfo vInfo = new MediaCodec.BufferInfo();
             long framePeriodNs = 1_000_000_000L / Math.max(15, config.fps);
             long startNs = System.nanoTime();
@@ -278,10 +297,12 @@ public final class ScreenRecorderEngine {
                 lastStepNs = nowNs;
 
                 if (!paused.get()) {
-                    try {
-                        surfaceTexture.updateTexImage();
-                        surfaceTexture.getTransformMatrix(texMatrix);
-                    } catch (Throwable ignored) {
+                    if (frameAvailable.compareAndSet(true, false)) {
+                        try {
+                            surfaceTexture.updateTexImage();
+                            surfaceTexture.getTransformMatrix(texMatrix);
+                        } catch (Throwable ignored) {
+                        }
                     }
                     long ptsNs = Math.max(0L, nowNs - startNs - totalPausedNs);
                     nativeEngine.renderFrame(texMatrix, ptsNs, dtSec);
@@ -289,7 +310,7 @@ public final class ScreenRecorderEngine {
                 }
 
                 long nowMs = System.currentTimeMillis();
-                if (callback != null && nowMs - lastTickMs >= 250L) {
+                if (callback != null && nowMs - lastTickMs >= 200L) {
                     lastTickMs = nowMs;
                     long elapsedMs = Math.max(0L, (nowNs - startNs - totalPausedNs) / 1_000_000L);
                     callback.onTick(elapsedMs, paused.get(), nativeEngine.getCurrentZoom());
@@ -344,41 +365,49 @@ public final class ScreenRecorderEngine {
                 sampleRate, chMask, AudioFormat.ENCODING_PCM_16BIT) * 2);
 
             if (config.recordInternalAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaProjection != null) {
-                AudioPlaybackCaptureConfiguration captureCfg = new AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
-                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    .build();
-                AudioFormat aFmt = new AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(chMask)
-                    .build();
-                internalRec = new AudioRecord.Builder()
-                    .setAudioFormat(aFmt)
-                    .setBufferSizeInBytes(bufSize)
-                    .setAudioPlaybackCaptureConfig(captureCfg)
-                    .build();
-                if (internalRec.getState() == AudioRecord.STATE_INITIALIZED) {
-                    internalRec.startRecording();
-                } else {
-                    internalRec.release();
+                try {
+                    AudioPlaybackCaptureConfiguration captureCfg = new AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
+                        .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                        .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                        .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                        .build();
+                    AudioFormat aFmt = new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(chMask)
+                        .build();
+                    internalRec = new AudioRecord.Builder()
+                        .setAudioFormat(aFmt)
+                        .setBufferSizeInBytes(bufSize)
+                        .setAudioPlaybackCaptureConfig(captureCfg)
+                        .build();
+                    if (internalRec.getState() == AudioRecord.STATE_INITIALIZED) {
+                        internalRec.startRecording();
+                    } else {
+                        internalRec.release();
+                        internalRec = null;
+                    }
+                } catch (Throwable ignored) {
                     internalRec = null;
                 }
             }
 
             if (config.recordMicAudio) {
-                micRec = new AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
-                    sampleRate,
-                    chMask,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufSize
-                );
-                if (micRec.getState() == AudioRecord.STATE_INITIALIZED) {
-                    micRec.startRecording();
-                } else {
-                    micRec.release();
+                try {
+                    micRec = new AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        sampleRate,
+                        chMask,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufSize
+                    );
+                    if (micRec.getState() == AudioRecord.STATE_INITIALIZED) {
+                        micRec.startRecording();
+                    } else {
+                        micRec.release();
+                        micRec = null;
+                    }
+                } catch (Throwable ignored) {
                     micRec = null;
                 }
             }
@@ -552,6 +581,10 @@ public final class ScreenRecorderEngine {
             try { surfaceTexture.release(); } catch (Throwable ignored) {}
             surfaceTexture = null;
         }
+        if (frameCallbackThread != null) {
+            try { frameCallbackThread.quitSafely(); } catch (Throwable ignored) {}
+            frameCallbackThread = null;
+        }
         if (nativeEngine != null) {
             try { nativeEngine.destroy(); } catch (Throwable ignored) {}
             nativeEngine = null;
@@ -577,6 +610,10 @@ public final class ScreenRecorderEngine {
             }
         }
         if (mediaProjection != null) {
+            if (projectionCallback != null) {
+                try { mediaProjection.unregisterCallback(projectionCallback); } catch (Throwable ignored) {}
+                projectionCallback = null;
+            }
             try { mediaProjection.stop(); } catch (Throwable ignored) {}
             mediaProjection = null;
         }

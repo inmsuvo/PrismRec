@@ -277,20 +277,20 @@ void argbToRgba(uint32_t argb, float& r, float& g, float& b, float& a) {
 void themeColors(int themeIndex, float top[3], float bot[3]) {
     switch (themeIndex) {
         case 1:
-            top[0] = 0.05f; top[1] = 0.11f; top[2] = 0.18f;
-            bot[0] = 0.02f; bot[1] = 0.26f; bot[2] = 0.34f;
+            top[0] = 0.09f; top[1] = 0.14f; top[2] = 0.16f;
+            bot[0] = 0.04f; bot[1] = 0.21f; bot[2] = 0.24f;
             break;
         case 2:
-            top[0] = 0.24f; top[1] = 0.06f; top[2] = 0.16f;
-            bot[0] = 0.08f; bot[1] = 0.06f; bot[2] = 0.18f;
+            top[0] = 0.24f; top[1] = 0.10f; top[2] = 0.08f;
+            bot[0] = 0.11f; bot[1] = 0.07f; bot[2] = 0.07f;
             break;
         case 3:
-            top[0] = 0.14f; top[1] = 0.16f; top[2] = 0.20f;
-            bot[0] = 0.06f; bot[1] = 0.07f; bot[2] = 0.09f;
+            top[0] = 0.16f; top[1] = 0.16f; top[2] = 0.15f;
+            bot[0] = 0.08f; bot[1] = 0.08f; bot[2] = 0.07f;
             break;
         default:
-            top[0] = 0.07f; top[1] = 0.09f; top[2] = 0.16f;
-            bot[0] = 0.16f; bot[1] = 0.08f; bot[2] = 0.22f;
+            top[0] = 0.12f; top[1] = 0.11f; top[2] = 0.10f;
+            bot[0] = 0.06f; bot[1] = 0.06f; bot[2] = 0.05f;
             break;
     }
 }
@@ -354,7 +354,7 @@ bool GlCompositor::initEgl(ANativeWindow* window) {
         return false;
     }
 
-    const EGLint cfgAttribs[] = {
+    const EGLint cfgAttribsPrimary[] = {
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
         EGL_RED_SIZE, 8,
         EGL_GREEN_SIZE, 8,
@@ -363,11 +363,31 @@ bool GlCompositor::initEgl(ANativeWindow* window) {
         EGL_RECORDABLE_ANDROID, 1,
         EGL_NONE
     };
+    const EGLint cfgAttribsFallback1[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_RECORDABLE_ANDROID, 1,
+        EGL_NONE
+    };
+    const EGLint cfgAttribsFallback2[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_NONE
+    };
+
     EGLConfig config = nullptr;
     EGLint numConfigs = 0;
-    if (!eglChooseConfig(eglDisplay_, cfgAttribs, &config, 1, &numConfigs) || numConfigs < 1) {
-        LOGE("eglChooseConfig failed");
-        return false;
+    if (!eglChooseConfig(eglDisplay_, cfgAttribsPrimary, &config, 1, &numConfigs) || numConfigs < 1) {
+        if (!eglChooseConfig(eglDisplay_, cfgAttribsFallback1, &config, 1, &numConfigs) || numConfigs < 1) {
+            if (!eglChooseConfig(eglDisplay_, cfgAttribsFallback2, &config, 1, &numConfigs) || numConfigs < 1) {
+                LOGE("eglChooseConfig failed on all fallbacks");
+                return false;
+            }
+        }
     }
 
     const EGLint ctxAttribs[] = {

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="prism_bg">#0B0D12</color>
-    <color name="prism_accent">#00D1FF</color>
-    <color name="prism_record">#FF3B5C</color>
+    <color name="prism_bg">#111110</color>
+    <color name="prism_accent">#FF521B</color>
+    <color name="prism_record">#FF521B</color>
+    <color name="ic_launcher_bg">#222220</color>
 </resources>

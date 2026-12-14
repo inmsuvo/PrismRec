@@ -13,6 +13,13 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -29,7 +36,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.suvo.prismrec.core.ConfigStore
@@ -80,12 +86,13 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {
         }
 
-        RecordingService.setStatusListener { recording, paused, elapsedMs, zoom, _ ->
+        RecordingService.setStatusListener { recording, paused, elapsedMs, zoom, _, lastError ->
             uiState = uiState.copy(
                 isRecording = recording,
                 isPaused = paused,
                 elapsedMs = elapsedMs,
                 currentZoom = zoom,
+                lastError = lastError ?: "",
                 recordings = loadRecordings()
             )
         }
@@ -103,7 +110,12 @@ class MainActivity : ComponentActivity() {
                                 selected = activeTab == 0,
                                 onClick = { activeTab = 0 },
                                 icon = { Icon(Icons.Default.Videocam, contentDescription = "Studio") },
-                                label = { Text("Studio") },
+                                label = {
+                                    Text(
+                                        text = "Studio",
+                                        fontFamily = PrismFonts.Body
+                                    )
+                                },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = PrismTokens.Accent,
                                     selectedTextColor = PrismTokens.Accent,
@@ -115,8 +127,13 @@ class MainActivity : ComponentActivity() {
                             NavigationBarItem(
                                 selected = activeTab == 1,
                                 onClick = { activeTab = 1 },
-                                icon = { Icon(Icons.Default.Tune, contentDescription = "Settings") },
-                                label = { Text("Settings") },
+                                icon = { Icon(Icons.Default.Tune, contentDescription = "Controls") },
+                                label = {
+                                    Text(
+                                        text = "Controls",
+                                        fontFamily = PrismFonts.Body
+                                    )
+                                },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = PrismTokens.Accent,
                                     selectedTextColor = PrismTokens.Accent,
@@ -129,39 +146,49 @@ class MainActivity : ComponentActivity() {
                     }
                 ) { innerPadding ->
                     Box(modifier = Modifier.padding(innerPadding)) {
-                        if (activeTab == 0) {
-                            HomeScreen(
-                                config = configState,
-                                state = uiState,
-                                onConfigChange = { updateConfig(it) },
-                                onStartOrStop = { handleStartOrStop() },
-                                onTogglePause = {
-                                    startService(Intent(this@MainActivity, RecordingService::class.java).apply {
-                                        action = RecordingService.ACTION_TOGGLE_PAUSE
-                                    })
-                                },
-                                onRequestShizuku = { requestShizukuPermission() },
-                                onOpenAccessibility = {
-                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                },
-                                onRequestOverlay = {
-                                    if (!Settings.canDrawOverlays(this@MainActivity)) {
-                                        startActivity(
-                                            Intent(
-                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                                Uri.parse("package:$packageName")
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = {
+                                val dir = if (targetState > initialState) 1 else -1
+                                (slideInHorizontally(tween(240)) { dir * it / 5 } + fadeIn(tween(220))) togetherWith
+                                    (slideOutHorizontally(tween(180)) { -dir * it / 5 } + fadeOut(tween(180)))
+                            },
+                            label = "mainTab"
+                        ) { tab ->
+                            if (tab == 0) {
+                                HomeScreen(
+                                    config = configState,
+                                    state = uiState,
+                                    onConfigChange = { updateConfig(it) },
+                                    onStartOrStop = { handleStartOrStop() },
+                                    onTogglePause = {
+                                        startService(Intent(this@MainActivity, RecordingService::class.java).apply {
+                                            action = RecordingService.ACTION_TOGGLE_PAUSE
+                                        })
+                                    },
+                                    onRequestShizuku = { requestShizukuPermission() },
+                                    onOpenAccessibility = {
+                                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                    },
+                                    onRequestOverlay = {
+                                        if (!Settings.canDrawOverlays(this@MainActivity)) {
+                                            startActivity(
+                                                Intent(
+                                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                    Uri.parse("package:$packageName")
+                                                )
                                             )
-                                        )
-                                    }
-                                },
-                                onPlayFile = { playRecording(it) },
-                                onDeleteFile = { deleteRecording(it) }
-                            )
-                        } else {
-                            SettingsScreen(
-                                config = configState,
-                                onConfigChange = { updateConfig(it) }
-                            )
+                                        }
+                                    },
+                                    onPlayFile = { playRecording(it) },
+                                    onDeleteFile = { deleteRecording(it) }
+                                )
+                            } else {
+                                SettingsScreen(
+                                    config = configState,
+                                    onConfigChange = { updateConfig(it) }
+                                )
+                            }
                         }
                     }
                 }
@@ -220,6 +247,7 @@ class MainActivity : ComponentActivity() {
             })
             return
         }
+        uiState = uiState.copy(lastError = "")
         val needed = mutableListOf<String>()
         if ((configState.recordMicAudio || configState.recordInternalAudio) &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
