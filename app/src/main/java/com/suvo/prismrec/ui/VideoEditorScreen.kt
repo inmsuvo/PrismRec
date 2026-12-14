@@ -523,7 +523,7 @@ fun VideoEditorScreen(
                     text = "${formatTimeMs(totalOutputMs)}  •  ${clips.size} clip${if (clips.size == 1) "" else "s"}  •  ${aspectPreset.label}",
                     color = PrismTokens.TextSecondary,
                     fontSize = 10.5.sp,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = PrismFonts.Mono
                 )
             }
             IconButton(
@@ -768,7 +768,7 @@ fun VideoEditorScreen(
                 text = "${formatTimePrecise(playheadOutMs)} / ${formatTimeMs(totalOutputMs)}",
                 color = PrismTokens.TextPrimary,
                 fontSize = 11.5.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = PrismFonts.Mono,
                 fontWeight = FontWeight.Medium
             )
 
@@ -852,7 +852,7 @@ fun VideoEditorScreen(
                                     text = formatTimeMs(s * 1000L),
                                     color = Color(0xFF8A8A82),
                                     fontSize = 9.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = PrismFonts.Mono,
                                     modifier = Modifier.offset { IntOffset(xPx + 2, 0) }
                                 )
                             }
@@ -914,7 +914,7 @@ fun VideoEditorScreen(
                                             text = "C${idx + 1} ${String.format(Locale.US, "%.1fs", clip.effectiveDurationMs / 1000f)}$speedTag$muteTag",
                                             color = Color.White,
                                             fontSize = 8.5.sp,
-                                            fontFamily = FontFamily.Monospace
+                                            fontFamily = PrismFonts.Mono
                                         )
                                     }
 
@@ -1122,7 +1122,7 @@ fun VideoEditorScreen(
                                 text = "Zoom ${String.format(Locale.US, "%.2fx", zoomCrop)}",
                                 color = PrismTokens.TextSecondary,
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = PrismFonts.Mono,
                                 modifier = Modifier.width(74.dp)
                             )
                             Slider(
@@ -1222,7 +1222,7 @@ fun VideoEditorScreen(
                                 text = "Sat ${saturation.roundToInt()}",
                                 color = PrismTokens.TextSecondary,
                                 fontSize = 10.5.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = PrismFonts.Mono,
                                 modifier = Modifier.width(56.dp)
                             )
                             Slider(
@@ -1353,7 +1353,7 @@ private fun AdjustRow(
             text = "$label ${(value * 100).roundToInt()}",
             color = PrismTokens.TextSecondary,
             fontSize = 10.5.sp,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = PrismFonts.Mono,
             modifier = Modifier.width(62.dp)
         )
         Slider(
