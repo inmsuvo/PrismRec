@@ -15,6 +15,7 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
@@ -31,6 +32,7 @@ import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import com.suvo.prismrec.R;
 
@@ -204,7 +206,7 @@ public final class FloatingOverlayController {
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
         if (ghostMode) {
-            bg.setColor(Color.argb(107, 24, 24, 22));
+            bg.setColor(Color.argb(115, 255, 82, 27));
             bg.setStroke(0, Color.TRANSPARENT);
         } else {
             bg.setColor(Color.parseColor("#E8161614"));
@@ -566,7 +568,7 @@ public final class FloatingOverlayController {
             float cy = (pillParams.y + bubbleSizePx * 0.5f) / h;
             float rx = (bubbleSizePx * 0.52f) / w;
             float ry = (bubbleSizePx * 0.52f) / h;
-            eng.setPillEraseMask(true, cx, cy, rx, ry, 107f / 255f);
+            eng.setPillEraseMask(true, cx, cy, rx, ry, 115f / 255f);
         } else {
             eng.setPillEraseMask(false, 0.5f, 0.5f, 0.01f, 0.01f, 0.42f);
         }
@@ -651,6 +653,9 @@ public final class FloatingOverlayController {
         if (drawOverlayRoot != null) return;
         drawModeActive = true;
         blurBoxMode = false;
+        if (pillContainer != null) {
+            pillContainer.setVisibility(View.GONE);
+        }
 
         RecorderConfig cfg = actions.getConfig();
         activeColorArgb = cfg.drawColorArgb;
@@ -758,13 +763,7 @@ public final class FloatingOverlayController {
         });
         row1.addView(blurTool);
 
-        ImageView doneBtn = makeVectorIconBtn(R.drawable.ic_pill_done, Color.WHITE, false);
-        GradientDrawable doneBg = new GradientDrawable();
-        doneBg.setShape(GradientDrawable.OVAL);
-        doneBg.setColor(Color.parseColor("#34C77B"));
-        doneBtn.setBackground(doneBg);
-        doneBtn.setOnClickListener(v -> closeDrawOverlay());
-        row1.addView(doneBtn);
+
 
         LinearLayout row2 = new LinearLayout(context);
         row2.setOrientation(LinearLayout.HORIZONTAL);
@@ -809,8 +808,38 @@ public final class FloatingOverlayController {
         });
         row2.addView(clearBtn);
 
+        LinearLayout doneRow = new LinearLayout(context);
+        doneRow.setOrientation(LinearLayout.HORIZONTAL);
+        doneRow.setGravity(Gravity.CENTER);
+        doneRow.setPadding(dp(18), dp(7), dp(18), dp(7));
+        GradientDrawable donePillBg = new GradientDrawable();
+        donePillBg.setColor(Color.parseColor("#34C77B"));
+        donePillBg.setCornerRadius(dp(18));
+        doneRow.setBackground(donePillBg);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dLp.topMargin = dp(8);
+        doneRow.setLayoutParams(dLp);
+
+        ImageView doneIcon = new ImageView(context);
+        doneIcon.setImageResource(R.drawable.ic_pill_done);
+        doneIcon.setColorFilter(Color.parseColor("#111110"));
+        LinearLayout.LayoutParams diLp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        diLp.rightMargin = dp(6);
+        doneIcon.setLayoutParams(diLp);
+        doneRow.addView(doneIcon);
+
+        TextView doneTxt = new TextView(context);
+        doneTxt.setText("Done Drawing");
+        doneTxt.setTextColor(Color.parseColor("#111110"));
+        doneTxt.setTextSize(12.5f);
+        doneTxt.setTypeface(Typeface.DEFAULT_BOLD);
+        doneRow.addView(doneTxt);
+        doneRow.setOnClickListener(v -> closeDrawOverlay());
+
         dock.addView(row1);
         dock.addView(row2);
+        dock.addView(doneRow);
         return dock;
     }
 
@@ -831,6 +860,11 @@ public final class FloatingOverlayController {
             }
             drawOverlayRoot = null;
             liveDrawCanvas = null;
+        }
+        if (pillContainer != null && pillVisible) {
+            pillContainer.setVisibility(View.VISIBLE);
+            updateGhostShaderMask();
+            scheduleAutoDim();
         }
     }
 

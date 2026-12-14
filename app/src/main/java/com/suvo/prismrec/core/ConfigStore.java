@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 public final class ConfigStore {
-    private static final String PREFS = "prismrec_config_v2";
+    private static final String PREFS = "prismrec_config_v3";
 
     private final SharedPreferences prefs;
 
@@ -34,6 +34,8 @@ public final class ConfigStore {
         c.cursorShadow = prefs.getBoolean("cursorShadow", c.cursorShadow);
         c.cursorAccentArgb = prefs.getInt("cursorAccentArgb", c.cursorAccentArgb);
         c.touchCaptureMode = prefs.getInt("touchCaptureMode", c.touchCaptureMode);
+        c.autoHideCursorTyping = prefs.getBoolean("autoHideCursorTyping", c.autoHideCursorTyping);
+        c.autoHideCursorMultiTouch = prefs.getBoolean("autoHideCursorMultiTouch", c.autoHideCursorMultiTouch);
 
         c.autoZoomEnabled = prefs.getBoolean("autoZoomEnabled", c.autoZoomEnabled);
         c.autoZoomScale = prefs.getFloat("autoZoomScale", c.autoZoomScale);
@@ -89,6 +91,8 @@ public final class ConfigStore {
             .putBoolean("cursorShadow", c.cursorShadow)
             .putInt("cursorAccentArgb", c.cursorAccentArgb)
             .putInt("touchCaptureMode", c.touchCaptureMode)
+            .putBoolean("autoHideCursorTyping", c.autoHideCursorTyping)
+            .putBoolean("autoHideCursorMultiTouch", c.autoHideCursorMultiTouch)
             .putBoolean("autoZoomEnabled", c.autoZoomEnabled)
             .putFloat("autoZoomScale", c.autoZoomScale)
             .putFloat("autoZoomSpeed", c.autoZoomSpeed)

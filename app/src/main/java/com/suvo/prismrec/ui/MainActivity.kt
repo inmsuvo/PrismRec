@@ -144,13 +144,8 @@ class MainActivity : ComponentActivity() {
                     editingFile = null
                 }
 
-                AnimatedContent(
-                    targetState = editingFile,
-                    transitionSpec = {
-                        fadeIn(tween(220)) togetherWith fadeOut(tween(180))
-                    },
-                    label = "rootRoute"
-                ) { clip ->
+                val clip = editingFile
+                run {
                     if (clip != null) {
                         VideoEditorScreen(
                             file = clip,

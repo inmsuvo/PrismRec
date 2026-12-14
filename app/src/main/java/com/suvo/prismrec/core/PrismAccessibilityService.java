@@ -6,6 +6,9 @@ import android.util.DisplayMetrics;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import java.util.List;
 
 public final class PrismAccessibilityService extends AccessibilityService {
 
@@ -13,6 +16,7 @@ public final class PrismAccessibilityService extends AccessibilityService {
         void onElementTap(float normX, float normY);
         void onPasswordFieldBounds(float left, float top, float right, float bottom);
         void onPasswordFieldCleared();
+        void onTypingContextChanged(boolean imeVisible, float imeTopNorm, boolean textAction);
     }
 
     private static volatile Listener listener;
@@ -37,9 +41,6 @@ public final class PrismAccessibilityService extends AccessibilityService {
         Listener cb = listener;
         if (cb == null || event == null) return;
 
-        AccessibilityNodeInfo src = event.getSource();
-        if (src == null) return;
-
         DisplayMetrics dm = new DisplayMetrics();
         WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         if (wm != null && wm.getDefaultDisplay() != null) {
@@ -47,6 +48,35 @@ public final class PrismAccessibilityService extends AccessibilityService {
         }
         float w = Math.max(1.0f, dm.widthPixels);
         float h = Math.max(1.0f, dm.heightPixels);
+
+        boolean imeVisible = false;
+        float imeTopNorm = 0.58f;
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                Rect wb = new Rect();
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win != null && win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                        imeVisible = true;
+                        win.getBoundsInScreen(wb);
+                        if (!wb.isEmpty() && wb.top > 0) {
+                            imeTopNorm = Math.max(0.25f, Math.min(0.92f, wb.top / h));
+                        }
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        int type = event.getEventType();
+        AccessibilityNodeInfo src = event.getSource();
+        boolean textAction = (type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+            || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+            || (type == AccessibilityEvent.TYPE_VIEW_FOCUSED && src != null && src.isEditable()));
+        cb.onTypingContextChanged(imeVisible, imeTopNorm, textAction);
+
+        if (src == null) return;
 
         Rect bounds = new Rect();
         src.getBoundsInScreen(bounds);
@@ -60,11 +90,10 @@ public final class PrismAccessibilityService extends AccessibilityService {
                     bounds.bottom / h
                 );
             }
-        } else if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             cb.onPasswordFieldCleared();
         }
 
-        int type = event.getEventType();
         if (type == AccessibilityEvent.TYPE_VIEW_CLICKED
             || type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) {
             if (!bounds.isEmpty()) {

@@ -4,7 +4,10 @@ import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.SurfaceTexture;
+import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.AudioAttributes;
@@ -28,6 +31,10 @@ import android.provider.MediaStore;
 import android.util.DisplayMetrics;
 import android.view.Surface;
 import android.view.WindowManager;
+
+import androidx.core.content.ContextCompat;
+
+import com.suvo.prismrec.R;
 
 import java.io.BufferedOutputStream;
 import java.io.File;
@@ -90,6 +97,12 @@ public final class ScreenRecorderEngine {
     private long pauseStartNs = 0L;
     private long totalPausedNs = 0L;
     private long startWallMs = 0L;
+    private volatile boolean multiTouchActive = false;
+    private volatile boolean imeVisible = false;
+    private volatile float imeTopNorm = 0.58f;
+    private volatile long textSuppressUntilMs = 0L;
+    private volatile boolean keyboardTouchActive = false;
+    private volatile boolean lastCursorSuppressed = false;
 
     public ScreenRecorderEngine(Context context, RecorderConfig config, Callback callback) {
         this.context = context.getApplicationContext();
@@ -185,6 +198,36 @@ public final class ScreenRecorderEngine {
         if (!running.compareAndSet(true, false)) return;
         if (touchCapture != null) {
             touchCapture.stop();
+        }
+    }
+
+    private void updateCursorSuppression() {
+        NativeEngine ne = nativeEngine;
+        if (ne == null) return;
+        boolean suppress = (config.autoHideCursorMultiTouch && multiTouchActive)
+            || (config.autoHideCursorTyping && (keyboardTouchActive || System.currentTimeMillis() < textSuppressUntilMs));
+        if (suppress != lastCursorSuppressed) {
+            lastCursorSuppressed = suppress;
+            ne.setCursorSuppressed(suppress);
+        }
+    }
+
+    private void uploadGlossyCursorTexture() {
+        NativeEngine ne = nativeEngine;
+        if (ne == null) return;
+        try {
+            Drawable d = ContextCompat.getDrawable(context, R.drawable.ic_cursor_ios_gloss);
+            if (d == null) return;
+            final int size = 192;
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            d.setBounds(0, 0, size, size);
+            d.draw(canvas);
+            ByteBuffer buf = ByteBuffer.allocate(size * size * 4);
+            bmp.copyPixelsToBuffer(buf);
+            bmp.recycle();
+            ne.setCursorBitmap(buf.array(), size, size);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -301,6 +344,7 @@ public final class ScreenRecorderEngine {
                 throw new IllegalStateException("OpenGL ES compositor failed (code " + oesTexId + ")");
             }
             nativeEngine.applyConfig(config);
+            uploadGlossyCursorTexture();
 
             frameCallbackThread = new HandlerThread("PrismRec-SurfaceCB");
             frameCallbackThread.start();
@@ -326,23 +370,44 @@ public final class ScreenRecorderEngine {
             touchCapture = new TouchCaptureManager(new TouchCaptureManager.Callback() {
                 @Override
                 public void onTouchDown(float nx, float ny) {
+                    if (config.autoHideCursorTyping && imeVisible && ny >= (imeTopNorm - 0.03f)) {
+                        keyboardTouchActive = true;
+                        textSuppressUntilMs = System.currentTimeMillis() + 900L;
+                        updateCursorSuppression();
+                        return;
+                    }
+                    if (keyboardTouchActive) {
+                        keyboardTouchActive = false;
+                        textSuppressUntilMs = 0L;
+                        updateCursorSuppression();
+                    }
                     if (nativeEngine != null) nativeEngine.onTouchDown(nx, ny);
                     telemetry.logEvent("touch_down", nx, ny, null);
                 }
 
                 @Override
                 public void onTouchMove(float nx, float ny) {
+                    if (keyboardTouchActive) return;
                     if (nativeEngine != null) nativeEngine.onTouchMove(nx, ny);
                 }
 
                 @Override
                 public void onTouchUp(float nx, float ny) {
+                    if (keyboardTouchActive) {
+                        keyboardTouchActive = false;
+                        return;
+                    }
                     if (nativeEngine != null) nativeEngine.onTouchUp(nx, ny);
                     telemetry.logEvent("touch_up", nx, ny, null);
                 }
 
                 @Override
                 public void onElementFocus(float nx, float ny) {
+                    if (config.autoHideCursorTyping && imeVisible && ny >= (imeTopNorm - 0.03f)) {
+                        textSuppressUntilMs = System.currentTimeMillis() + 900L;
+                        updateCursorSuppression();
+                        return;
+                    }
                     if (nativeEngine != null) nativeEngine.onElementFocus(nx, ny);
                     telemetry.logEvent("element_focus", nx, ny, null);
                 }
@@ -355,6 +420,25 @@ public final class ScreenRecorderEngine {
                 @Override
                 public void onPasswordFieldCleared() {
                     if (nativeEngine != null) nativeEngine.clearBlurRects(true);
+                }
+
+                @Override
+                public void onMultiTouchChanged(boolean active) {
+                    multiTouchActive = active;
+                    updateCursorSuppression();
+                }
+
+                @Override
+                public void onTypingContextChanged(boolean visible, float topNorm, boolean textAction) {
+                    imeVisible = visible;
+                    imeTopNorm = topNorm;
+                    if (!visible) {
+                        keyboardTouchActive = false;
+                    }
+                    if (textAction && config.autoHideCursorTyping) {
+                        textSuppressUntilMs = System.currentTimeMillis() + 900L;
+                    }
+                    updateCursorSuppression();
                 }
             });
             touchCapture.start(config.touchCaptureMode, config.autoBlurPasswords);
@@ -390,6 +474,7 @@ public final class ScreenRecorderEngine {
                         }
                     }
                     long ptsNs = Math.max(0L, nowNs - startNs - totalPausedNs);
+                    updateCursorSuppression();
                     nativeEngine.renderFrame(texMatrix, ptsNs, dtSec);
                     drainCodec(videoCodec, vInfo, true, false);
                 }

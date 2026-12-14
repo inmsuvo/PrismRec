@@ -53,6 +53,8 @@ public final class RecorderConfig {
     public boolean cursorShadow = true;
     public int cursorAccentArgb = 0xFFFF521B;
     public int touchCaptureMode = TOUCH_MODE_AUTO;
+    public boolean autoHideCursorTyping = true;
+    public boolean autoHideCursorMultiTouch = true;
 
     public boolean autoZoomEnabled = true;
     public float autoZoomScale = 1.65f;
@@ -107,6 +109,8 @@ public final class RecorderConfig {
         c.cursorShadow = this.cursorShadow;
         c.cursorAccentArgb = this.cursorAccentArgb;
         c.touchCaptureMode = this.touchCaptureMode;
+        c.autoHideCursorTyping = this.autoHideCursorTyping;
+        c.autoHideCursorMultiTouch = this.autoHideCursorMultiTouch;
         c.autoZoomEnabled = this.autoZoomEnabled;
         c.autoZoomScale = this.autoZoomScale;
         c.autoZoomSpeed = this.autoZoomSpeed;

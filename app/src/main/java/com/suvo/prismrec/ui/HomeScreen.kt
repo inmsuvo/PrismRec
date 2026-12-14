@@ -369,7 +369,7 @@ fun HomeScreen(
                 ) {
                     PrismOptionChip(
                         label = "Tutorial",
-                        selected = config.cursorEnabled && config.autoZoomEnabled && config.studioCanvasEnabled && config.studioCanvasTheme == 0,
+                        selected = config.cursorEnabled && config.autoZoomEnabled && !config.studioCanvasEnabled,
                         onClick = { onConfigChange(RecorderConfig.tutorialPreset()) },
                         modifier = Modifier.weight(1f)
                     )
@@ -423,7 +423,7 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f)
                     )
                     PrismOptionChip(
-                        label = if (config.studioCanvasEnabled) "Canvas · ON" else "Canvas · OFF",
+                        label = if (config.studioCanvasEnabled) "Frame · ON" else "Frame · OFF",
                         selected = config.studioCanvasEnabled,
                         accent = PrismTokens.Success,
                         onClick = { onConfigChange(config.copy().apply { studioCanvasEnabled = !studioCanvasEnabled }) },

@@ -436,7 +436,7 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.height(8.dp))
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             PrismOptionChip(
-                                                label = "macOS Arrow",
+                                                label = "iOS Gloss",
                                                 selected = config.cursorStyle == RecorderConfig.CURSOR_MAC_ARROW,
                                                 onClick = { onConfigChange(config.copy().apply { cursorStyle = RecorderConfig.CURSOR_MAC_ARROW }) },
                                                 modifier = Modifier.weight(1f)
@@ -495,6 +495,18 @@ fun SettingsScreen(
                                             subtitle = "Soft elevation shadow under cursor",
                                             checked = config.cursorShadow,
                                             onCheckedChange = { onConfigChange(config.copy().apply { cursorShadow = it }) }
+                                        )
+                                        PrismToggleRow(
+                                            title = "Hide While Typing & Selecting",
+                                            subtitle = "Fade cursor & pause auto-zoom on keyboard or text selection",
+                                            checked = config.autoHideCursorTyping,
+                                            onCheckedChange = { onConfigChange(config.copy().apply { autoHideCursorTyping = it }) }
+                                        )
+                                        PrismToggleRow(
+                                            title = "Hide on 2-Finger Pinch",
+                                            subtitle = "Smoothly hide cursor during multi-touch pinch-to-zoom",
+                                            checked = config.autoHideCursorMultiTouch,
+                                            onCheckedChange = { onConfigChange(config.copy().apply { autoHideCursorMultiTouch = it }) }
                                         )
                                         PrismColorRow(
                                             title = "Cursor Accent",

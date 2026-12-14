@@ -112,9 +112,12 @@ void main() {
     vec4 content = inBlur ? sampleBlurred(zoomedUv) : sampleScreen(zoomedUv);
     if (uPillEraseEnabled == 1 && !inBlur && uPillEraseAlpha > 0.05 && uPillEraseAlpha < 0.85) {
         vec2 dp = (zoomedUv - uPillEraseEllipse.xy) / max(vec2(0.0001), uPillEraseEllipse.zw);
-        if (dot(dp, dp) <= 1.0) {
-            vec3 pillRgb = vec3(0.094, 0.094, 0.086);
-            content.rgb = clamp((content.rgb - pillRgb * uPillEraseAlpha) / (1.0 - uPillEraseAlpha), 0.0, 1.0);
+        float d2 = dot(dp, dp);
+        if (d2 <= 1.04) {
+            float edge = smoothstep(1.04, 0.92, d2);
+            float effA = uPillEraseAlpha * edge;
+            vec3 pillRgb = vec3(1.0, 0.3216, 0.1059);
+            content.rgb = clamp((content.rgb - pillRgb * effA) / max(0.05, 1.0 - effA), 0.0, 1.0);
         }
     }
     vec3 finalRgb = mix(bg, content.rgb, frameMask);
@@ -192,6 +195,9 @@ uniform int uRippleCount;
 uniform vec3 uRipples[4];
 uniform int uTrailCount;
 uniform vec3 uTrail[24];
+uniform sampler2D uCursorTex;
+uniform int uHasCursorTex;
+uniform float uCursorAlpha;
 
 float sdSegment(vec2 p, vec2 a, vec2 b) {
     vec2 pa = p - a;
@@ -239,13 +245,34 @@ void main() {
     for (int i = 0; i < 4; ++i) {
         if (i >= uRippleCount) break;
         vec2 rp = uRipples[i].xy * uResolution;
-        float prog = uRipples[i].z;
-        float radius = mix(uCursorSize * 0.25, uCursorSize * 1.45, prog);
-        float ringW = mix(4.5, 1.5, prog);
-        float d = abs(length(px - rp) - radius) - ringW;
-        float a = (1.0 - smoothstep(-1.0, 1.5, d)) * (1.0 - prog) * 0.85;
-        outCol.rgb = mix(outCol.rgb, uAccent, a);
-        outCol.a = max(outCol.a, a);
+        float prog = clamp(uRipples[i].z, 0.0, 1.0);
+        float ease = 1.0 - pow(1.0 - prog, 3.0);
+        float fade = (1.0 - prog) * (1.0 - prog);
+        vec2 dxy = px - rp;
+        float dist = length(dxy);
+
+        float glowR = mix(uCursorSize * 0.16, uCursorSize * 0.68, ease);
+        float glow = exp(-(dist * dist) / max(1.0, glowR * glowR * 0.42)) * fade * 0.40;
+
+        float ringR = mix(uCursorSize * 0.14, uCursorSize * 0.90, ease);
+        float ringW = mix(3.0, 0.8, prog);
+        float ringMask = (1.0 - smoothstep(-1.0, 1.4, abs(dist - ringR) - ringW)) * fade * 0.78;
+
+        float sparkStart = mix(uCursorSize * 0.18, uCursorSize * 0.66, ease);
+        float sparkLen = mix(uCursorSize * 0.20, uCursorSize * 0.07, prog);
+        vec2 ad = abs(dxy);
+        float diagProj = (ad.x + ad.y) * 0.70710678;
+        float diagPerp = abs(ad.x - ad.y) * 0.70710678;
+        float along = diagProj - clamp(diagProj, sparkStart, sparkStart + sparkLen);
+        float sparkDist = length(vec2(along, diagPerp)) - mix(1.7, 0.7, prog);
+        float sparkMask = (1.0 - smoothstep(-0.8, 1.0, sparkDist)) * fade * 0.68;
+
+        vec3 glowCol = mix(uAccent, vec3(0.96, 0.95, 0.92), 0.38);
+        vec3 crispCol = mix(uAccent, vec3(1.0, 0.98, 0.95), 0.50);
+        float burstA = clamp(glow + ringMask + sparkMask, 0.0, 1.0);
+        vec3 burstRgb = mix(glowCol, crispCol, clamp(ringMask + sparkMask, 0.0, 1.0));
+        outCol.rgb = mix(outCol.rgb, burstRgb, burstA);
+        outCol.a = max(outCol.a, burstA);
     }
 
     vec2 cPos = uCursorPos * uResolution;
@@ -257,7 +284,16 @@ void main() {
     mat2 rot = mat2(cs, -sn, sn, cs);
     vec2 p = rot * rel;
 
-    if (uCursorStyle == 0 || uCursorStyle == 1) {
+    if (uCursorStyle == 0 && uHasCursorTex == 1) {
+        vec2 texUv = (p / 1.42) + vec2(4.037 / 26.0, 4.037 / 26.0);
+        if (texUv.x >= 0.0 && texUv.x <= 1.0 && texUv.y >= 0.0 && texUv.y <= 1.0) {
+            vec4 texCol = texture(uCursorTex, texUv);
+            float ta = clamp(texCol.a, 0.0, 1.0);
+            vec3 texRgb = (ta > 0.004) ? clamp(texCol.rgb / ta, 0.0, 1.0) : vec3(0.0);
+            outCol.rgb = mix(outCol.rgb, texRgb, ta);
+            outCol.a = max(outCol.a, ta);
+        }
+    } else if (uCursorStyle == 0 || uCursorStyle == 1) {
         if (uCursorStyle == 1) {
             p *= 1.05;
         }
@@ -300,6 +336,7 @@ void main() {
         outCol.a = max(outCol.a, outerM);
     }
 
+    outCol.a *= clamp(uCursorAlpha, 0.0, 1.0);
     fragColor = outCol;
 }
 )";
@@ -509,6 +546,7 @@ void GlCompositor::release() {
     if (eglDisplay_ != EGL_NO_DISPLAY) {
         eglMakeCurrent(eglDisplay_, eglSurface_, eglSurface_, eglContext_);
         if (oesTexId_) { glDeleteTextures(1, &oesTexId_); oesTexId_ = 0; }
+        if (cursorTexId_) { glDeleteTextures(1, &cursorTexId_); cursorTexId_ = 0; }
         if (quadVbo_) { glDeleteBuffers(1, &quadVbo_); quadVbo_ = 0; }
         if (dynamicVbo_) { glDeleteBuffers(1, &dynamicVbo_); dynamicVbo_ = 0; }
         if (screenProg_) { glDeleteProgram(screenProg_); screenProg_ = 0; }
@@ -555,6 +593,24 @@ void GlCompositor::setPillEraseMask(bool enabled, float cx, float cy, float rx, 
     pillRx_ = rx;
     pillRy_ = ry;
     pillAlpha_ = alpha;
+}
+
+void GlCompositor::setCursorSuppressed(bool suppressed) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cursor_.setSuppressed(suppressed);
+    if (suppressed) {
+        zoom_.cancelAutoZoom();
+    }
+}
+
+void GlCompositor::setCursorBitmap(const uint8_t* rgba, int width, int height) {
+    if (!rgba || width <= 0 || height <= 0) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+    pendingCursorRgba_.assign(rgba, rgba + bytes);
+    pendingCursorW_ = width;
+    pendingCursorH_ = height;
+    cursorTexDirty_ = true;
 }
 
 void GlCompositor::onTouchDown(float nx, float ny) {
@@ -886,7 +942,35 @@ void GlCompositor::drawCursorPass(const ZoomViewport& vp, const CanvasSettings& 
         ripplesCopy = cursor_.ripples();
     }
 
-    if (!cfg.enabled || !cs.visible) return;
+    if (!cfg.enabled || !cs.visible || cs.alpha <= 0.005f) return;
+
+    {
+        std::vector<uint8_t> uploadBuf;
+        int upW = 0, upH = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (cursorTexDirty_ && !pendingCursorRgba_.empty() && pendingCursorW_ > 0 && pendingCursorH_ > 0) {
+                uploadBuf = pendingCursorRgba_;
+                upW = pendingCursorW_;
+                upH = pendingCursorH_;
+                cursorTexDirty_ = false;
+            }
+        }
+        if (!uploadBuf.empty()) {
+            if (!cursorTexId_) {
+                glGenTextures(1, &cursorTexId_);
+            }
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, cursorTexId_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, upW, upH, 0, GL_RGBA, GL_UNSIGNED_BYTE, uploadBuf.data());
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+    }
 
     float cx, cy;
     mapScreenToOutput(cs.x, cs.y, vp, canvas, cx, cy);
@@ -931,6 +1015,15 @@ void GlCompositor::drawCursorPass(const ZoomViewport& vp, const CanvasSettings& 
     glUniform1i(glGetUniformLocation(cursorProg_, "uTrailCount"), tCount);
     if (tCount > 0) {
         glUniform3fv(glGetUniformLocation(cursorProg_, "uTrail"), tCount, trailBuf);
+    }
+    glUniform1f(glGetUniformLocation(cursorProg_, "uCursorAlpha"), cs.alpha);
+    if (cursorTexId_ != 0) {
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, cursorTexId_);
+        glUniform1i(glGetUniformLocation(cursorProg_, "uCursorTex"), 1);
+        glUniform1i(glGetUniformLocation(cursorProg_, "uHasCursorTex"), 1);
+    } else {
+        glUniform1i(glGetUniformLocation(cursorProg_, "uHasCursorTex"), 0);
     }
 
     glBindBuffer(GL_ARRAY_BUFFER, quadVbo_);

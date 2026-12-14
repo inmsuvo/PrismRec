@@ -52,6 +52,16 @@ public final class NativeEngine {
         if (handle != 0) nativeSetPillEraseMask(handle, enabled, cx, cy, rx, ry, alpha);
     }
 
+    public void setCursorSuppressed(boolean suppressed) {
+        if (handle != 0) nativeSetCursorSuppressed(handle, suppressed);
+    }
+
+    public void setCursorBitmap(byte[] rgba, int width, int height) {
+        if (handle != 0 && rgba != null && width > 0 && height > 0) {
+            nativeSetCursorBitmap(handle, rgba, width, height);
+        }
+    }
+
     public void onTouchDown(float nx, float ny) {
         if (handle != 0) nativeOnTouchDown(handle, nx, ny);
     }
@@ -128,6 +138,8 @@ public final class NativeEngine {
         long handle, boolean enabled, float padding, float cornerRadius, int themeIndex);
     private static native void nativeSetPillEraseMask(
         long handle, boolean enabled, float cx, float cy, float rx, float ry, float alpha);
+    private static native void nativeSetCursorSuppressed(long handle, boolean suppressed);
+    private static native void nativeSetCursorBitmap(long handle, byte[] rgba, int width, int height);
     private static native void nativeOnTouchDown(long handle, float nx, float ny);
     private static native void nativeOnTouchMove(long handle, float nx, float ny);
     private static native void nativeOnTouchUp(long handle, float nx, float ny);

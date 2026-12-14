@@ -55,6 +55,8 @@ public:
     void updateZoomSettings(const ZoomSettings& s);
     void updateCanvasSettings(const CanvasSettings& s);
     void setPillEraseMask(bool enabled, float cx, float cy, float rx, float ry, float alpha);
+    void setCursorSuppressed(bool suppressed);
+    void setCursorBitmap(const uint8_t* rgba, int width, int height);
 
     void onTouchDown(float nx, float ny);
     void onTouchMove(float nx, float ny);
@@ -104,6 +106,11 @@ private:
     int width_ = 1080;
     int height_ = 1920;
     GLuint oesTexId_ = 0;
+    GLuint cursorTexId_ = 0;
+    std::vector<uint8_t> pendingCursorRgba_;
+    int pendingCursorW_ = 0;
+    int pendingCursorH_ = 0;
+    bool cursorTexDirty_ = false;
 
     GLuint screenProg_ = 0;
     GLuint solidProg_ = 0;

@@ -26,7 +26,7 @@ struct CursorSettings {
     bool clickRipple = true;
     bool swipeTrail = true;
     bool shadowEnabled = true;
-    uint32_t accentColorArgb = 0xFF00D1FF;
+    uint32_t accentColorArgb = 0xFFFF521B;
 };
 
 struct CursorState {
@@ -34,6 +34,7 @@ struct CursorState {
     float y = 0.5f;
     float scale = 1.0f;
     float tiltRad = 0.0f;
+    float alpha = 1.0f;
     bool pressed = false;
     bool visible = false;
 };
@@ -47,6 +48,7 @@ public:
 
     void reset();
     void updateSettings(const CursorSettings& settings);
+    void setSuppressed(bool suppressed);
     void onTouchDown(float normX, float normY);
     void onTouchMove(float normX, float normY);
     void onTouchUp(float normX, float normY);
@@ -72,6 +74,10 @@ private:
     float velY_ = 0.0f;
     float scaleVel_ = 0.0f;
     float trailAccum_ = 0.0f;
+    bool suppressed_ = false;
+    bool pendingClick_ = false;
+    float pendingClickX_ = 0.5f;
+    float pendingClickY_ = 0.5f;
 
     std::array<TrailPoint, kMaxTrail> trail_{};
     int trailCount_ = 0;

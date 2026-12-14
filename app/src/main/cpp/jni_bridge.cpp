@@ -96,6 +96,27 @@ Java_com_suvo_prismrec_core_NativeEngine_nativeSetPillEraseMask(
 }
 
 JNIEXPORT void JNICALL
+Java_com_suvo_prismrec_core_NativeEngine_nativeSetCursorSuppressed(
+    JNIEnv*, jclass, jlong handle, jboolean suppressed) {
+    if (auto* engine = fromHandle(handle)) {
+        engine->setCursorSuppressed(suppressed == JNI_TRUE);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_suvo_prismrec_core_NativeEngine_nativeSetCursorBitmap(
+    JNIEnv* env, jclass, jlong handle, jbyteArray rgba, jint width, jint height) {
+    auto* engine = fromHandle(handle);
+    if (!engine || !rgba || width <= 0 || height <= 0) return;
+    jsize len = env->GetArrayLength(rgba);
+    if (len < width * height * 4) return;
+    jbyte* ptr = env->GetByteArrayElements(rgba, nullptr);
+    if (!ptr) return;
+    engine->setCursorBitmap(reinterpret_cast<const uint8_t*>(ptr), width, height);
+    env->ReleaseByteArrayElements(rgba, ptr, JNI_ABORT);
+}
+
+JNIEXPORT void JNICALL
 Java_com_suvo_prismrec_core_NativeEngine_nativeOnTouchDown(
     JNIEnv*, jclass, jlong handle, jfloat nx, jfloat ny) {
     if (auto* engine = fromHandle(handle)) engine->onTouchDown(nx, ny);

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -19,6 +20,8 @@ public final class TouchCaptureManager {
         void onElementFocus(float normX, float normY);
         void onPasswordFieldBounds(float left, float top, float right, float bottom);
         void onPasswordFieldCleared();
+        void onMultiTouchChanged(boolean multiTouchActive);
+        void onTypingContextChanged(boolean imeVisible, float imeTopNorm, boolean textAction);
     }
 
     private static final Pattern HEX_VAL = Pattern.compile("\\s([0-9a-fA-F]{8})\\s*$");
@@ -82,6 +85,11 @@ public final class TouchCaptureManager {
                     callback.onPasswordFieldCleared();
                 }
             }
+
+            @Override
+            public void onTypingContextChanged(boolean imeVisible, float imeTopNorm, boolean textAction) {
+                callback.onTypingContextChanged(imeVisible, imeTopNorm, textAction);
+            }
         });
     }
 
@@ -143,37 +151,98 @@ public final class TouchCaptureManager {
                     boolean justDown = false;
                     boolean justUp = false;
 
+                    int currentSlot = 0;
+                    boolean[] slotActive = new boolean[10];
+                    int activeFingers = 0;
+                    boolean multiTouchSuppressed = false;
+
                     while (running && (line = br.readLine()) != null) {
-                        if (line.contains("ABS_MT_POSITION_X")) {
+                        if (line.contains("ABS_MT_SLOT")) {
                             int v = parseHexTail(line);
-                            if (v >= 0) {
-                                curX = Math.max(0.0f, Math.min(1.0f, v / (float) maxX));
-                                dirtyPos = true;
+                            if (v >= 0 && v < slotActive.length) {
+                                currentSlot = v;
+                            }
+                        } else if (line.contains("ABS_MT_POSITION_X")) {
+                            if (currentSlot == 0 && !multiTouchSuppressed) {
+                                int v = parseHexTail(line);
+                                if (v >= 0) {
+                                    curX = Math.max(0.0f, Math.min(1.0f, v / (float) maxX));
+                                    dirtyPos = true;
+                                }
                             }
                         } else if (line.contains("ABS_MT_POSITION_Y")) {
-                            int v = parseHexTail(line);
-                            if (v >= 0) {
-                                curY = Math.max(0.0f, Math.min(1.0f, v / (float) maxY));
-                                dirtyPos = true;
-                            }
-                        } else if (line.contains("BTN_TOUCH")) {
-                            if (line.contains("DOWN")) {
-                                touchActive = true;
-                                justDown = true;
-                            } else if (line.contains("UP")) {
-                                touchActive = false;
-                                justUp = true;
+                            if (currentSlot == 0 && !multiTouchSuppressed) {
+                                int v = parseHexTail(line);
+                                if (v >= 0) {
+                                    curY = Math.max(0.0f, Math.min(1.0f, v / (float) maxY));
+                                    dirtyPos = true;
+                                }
                             }
                         } else if (line.contains("ABS_MT_TRACKING_ID")) {
                             if (line.contains("ffffffff")) {
-                                touchActive = false;
-                                justUp = true;
-                            } else if (!touchActive) {
-                                touchActive = true;
-                                justDown = true;
+                                if (slotActive[currentSlot]) {
+                                    slotActive[currentSlot] = false;
+                                    activeFingers = Math.max(0, activeFingers - 1);
+                                }
+                                if (activeFingers == 0) {
+                                    if (multiTouchSuppressed) {
+                                        multiTouchSuppressed = false;
+                                        callback.onMultiTouchChanged(false);
+                                        touchActive = false;
+                                        justDown = false;
+                                        justUp = false;
+                                        dirtyPos = false;
+                                    } else if (touchActive) {
+                                        touchActive = false;
+                                        justUp = true;
+                                    }
+                                }
+                            } else {
+                                if (!slotActive[currentSlot]) {
+                                    slotActive[currentSlot] = true;
+                                    activeFingers++;
+                                }
+                                if (activeFingers >= 2) {
+                                    if (!multiTouchSuppressed) {
+                                        multiTouchSuppressed = true;
+                                        callback.onMultiTouchChanged(true);
+                                    }
+                                    touchActive = false;
+                                    justDown = false;
+                                    justUp = false;
+                                    dirtyPos = false;
+                                } else if (!multiTouchSuppressed && !touchActive) {
+                                    touchActive = true;
+                                    justDown = true;
+                                }
+                            }
+                        } else if (line.contains("BTN_TOUCH")) {
+                            if (line.contains("DOWN")) {
+                                if (!multiTouchSuppressed && !touchActive) {
+                                    touchActive = true;
+                                    justDown = true;
+                                }
+                            } else if (line.contains("UP")) {
+                                Arrays.fill(slotActive, false);
+                                activeFingers = 0;
+                                if (multiTouchSuppressed) {
+                                    multiTouchSuppressed = false;
+                                    callback.onMultiTouchChanged(false);
+                                    touchActive = false;
+                                    justDown = false;
+                                    justUp = false;
+                                    dirtyPos = false;
+                                } else if (touchActive) {
+                                    touchActive = false;
+                                    justUp = true;
+                                }
                             }
                         } else if (line.contains("SYN_REPORT")) {
-                            if (justDown) {
+                            if (multiTouchSuppressed) {
+                                justDown = false;
+                                justUp = false;
+                                dirtyPos = false;
+                            } else if (justDown) {
                                 callback.onTouchDown(curX, curY);
                                 justDown = false;
                                 dirtyPos = false;
