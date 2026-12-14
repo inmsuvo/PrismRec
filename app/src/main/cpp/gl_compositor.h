@@ -57,6 +57,8 @@ public:
     void setPillEraseMask(bool enabled, float cx, float cy, float rx, float ry, float alpha);
     void setCursorSuppressed(bool suppressed);
     void setCursorBitmap(const uint8_t* rgba, int width, int height);
+    void setHardwareMouseActive(bool active);
+    void onPointerHover(float nx, float ny);
 
     void onTouchDown(float nx, float ny);
     void onTouchMove(float nx, float ny);
@@ -127,6 +129,7 @@ private:
     float touchDownX_ = 0.5f;
     float touchDownY_ = 0.5f;
     bool isDraggingGesture_ = false;
+    bool hardwareMouseActive_ = false;
     bool pillEraseEnabled_ = false;
     float pillCx_ = 0.5f;
     float pillCy_ = 0.5f;

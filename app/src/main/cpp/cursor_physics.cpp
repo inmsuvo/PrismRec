@@ -98,6 +98,19 @@ void CursorPhysics::onTouchUp(float normX, float normY) {
     state_.pressed = false;
 }
 
+void CursorPhysics::onPointerHover(float normX, float normY) {
+    if (suppressed_) return;
+    float nx = clamp01(normX);
+    float ny = clamp01(normY);
+    if (!state_.visible) {
+        state_.x = nx;
+        state_.y = ny;
+        state_.visible = true;
+    }
+    targetX_ = nx;
+    targetY_ = ny;
+}
+
 void CursorPhysics::onElementFocus(float normX, float normY) {
     if (suppressed_) return;
     float nx = clamp01(normX);
@@ -137,7 +150,7 @@ void CursorPhysics::pushTrail(float x, float y) {
 }
 
 void CursorPhysics::step(float dtSec) {
-    if (!settings_.enabled || !state_.visible) {
+    if (!state_.visible) {
         return;
     }
     float dt = std::max(0.001f, std::min(dtSec, 0.05f));

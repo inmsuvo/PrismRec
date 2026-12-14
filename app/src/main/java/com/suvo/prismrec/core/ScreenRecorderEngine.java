@@ -103,6 +103,7 @@ public final class ScreenRecorderEngine {
     private volatile long textSuppressUntilMs = 0L;
     private volatile boolean keyboardTouchActive = false;
     private volatile boolean lastCursorSuppressed = false;
+    private volatile boolean hardwareMouseConnected = false;
 
     public ScreenRecorderEngine(Context context, RecorderConfig config, Callback callback) {
         this.context = context.getApplicationContext();
@@ -402,6 +403,19 @@ public final class ScreenRecorderEngine {
                 }
 
                 @Override
+                public void onPointerHover(float nx, float ny) {
+                    if (nativeEngine != null) nativeEngine.onPointerHover(nx, ny);
+                }
+
+                @Override
+                public void onHardwareMouseChanged(boolean connected) {
+                    hardwareMouseConnected = connected;
+                    if (nativeEngine != null) {
+                        nativeEngine.setHardwareMouseActive(config.autoHideCursorHardwareMouse && connected);
+                    }
+                }
+
+                @Override
                 public void onElementFocus(float nx, float ny) {
                     if (config.autoHideCursorTyping && imeVisible && ny >= (imeTopNorm - 0.03f)) {
                         textSuppressUntilMs = System.currentTimeMillis() + 900L;
@@ -441,7 +455,7 @@ public final class ScreenRecorderEngine {
                     updateCursorSuppression();
                 }
             });
-            touchCapture.start(config.touchCaptureMode, config.autoBlurPasswords);
+            touchCapture.start(context, config.touchCaptureMode, config.autoBlurPasswords, outWidth, outHeight);
 
             if (audioEnabled && hasAudioPermission) {
                 audioThread = new Thread(this::runAudioPipeline, "PrismRec-Audio");

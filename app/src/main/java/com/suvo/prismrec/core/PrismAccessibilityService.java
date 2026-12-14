@@ -17,6 +17,7 @@ public final class PrismAccessibilityService extends AccessibilityService {
         void onPasswordFieldBounds(float left, float top, float right, float bottom);
         void onPasswordFieldCleared();
         void onTypingContextChanged(boolean imeVisible, float imeTopNorm, boolean textAction);
+        void onPointerHover(float normX, float normY);
     }
 
     private static volatile Listener listener;
@@ -100,6 +101,12 @@ public final class PrismAccessibilityService extends AccessibilityService {
                 float cx = bounds.exactCenterX() / w;
                 float cy = bounds.exactCenterY() / h;
                 cb.onElementTap(cx, cy);
+            }
+        } else if (type == AccessibilityEvent.TYPE_VIEW_HOVER_ENTER) {
+            if (!bounds.isEmpty()) {
+                float cx = bounds.exactCenterX() / w;
+                float cy = bounds.exactCenterY() / h;
+                cb.onPointerHover(cx, cy);
             }
         }
     }

@@ -104,6 +104,22 @@ Java_com_suvo_prismrec_core_NativeEngine_nativeSetCursorSuppressed(
 }
 
 JNIEXPORT void JNICALL
+Java_com_suvo_prismrec_core_NativeEngine_nativeSetHardwareMouseActive(
+    JNIEnv*, jclass, jlong handle, jboolean active) {
+    if (auto* engine = fromHandle(handle)) {
+        engine->setHardwareMouseActive(active == JNI_TRUE);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_suvo_prismrec_core_NativeEngine_nativeOnPointerHover(
+    JNIEnv*, jclass, jlong handle, jfloat nx, jfloat ny) {
+    if (auto* engine = fromHandle(handle)) {
+        engine->onPointerHover(nx, ny);
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_suvo_prismrec_core_NativeEngine_nativeSetCursorBitmap(
     JNIEnv* env, jclass, jlong handle, jbyteArray rgba, jint width, jint height) {
     auto* engine = fromHandle(handle);

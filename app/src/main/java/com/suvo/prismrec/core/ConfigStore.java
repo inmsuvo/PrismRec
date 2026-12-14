@@ -36,6 +36,7 @@ public final class ConfigStore {
         c.touchCaptureMode = prefs.getInt("touchCaptureMode", c.touchCaptureMode);
         c.autoHideCursorTyping = prefs.getBoolean("autoHideCursorTyping", c.autoHideCursorTyping);
         c.autoHideCursorMultiTouch = prefs.getBoolean("autoHideCursorMultiTouch", c.autoHideCursorMultiTouch);
+        c.autoHideCursorHardwareMouse = prefs.getBoolean("autoHideCursorHardwareMouse", c.autoHideCursorHardwareMouse);
 
         c.autoZoomEnabled = prefs.getBoolean("autoZoomEnabled", c.autoZoomEnabled);
         c.autoZoomScale = prefs.getFloat("autoZoomScale", c.autoZoomScale);
@@ -93,6 +94,7 @@ public final class ConfigStore {
             .putInt("touchCaptureMode", c.touchCaptureMode)
             .putBoolean("autoHideCursorTyping", c.autoHideCursorTyping)
             .putBoolean("autoHideCursorMultiTouch", c.autoHideCursorMultiTouch)
+            .putBoolean("autoHideCursorHardwareMouse", c.autoHideCursorHardwareMouse)
             .putBoolean("autoZoomEnabled", c.autoZoomEnabled)
             .putFloat("autoZoomScale", c.autoZoomScale)
             .putFloat("autoZoomSpeed", c.autoZoomSpeed)

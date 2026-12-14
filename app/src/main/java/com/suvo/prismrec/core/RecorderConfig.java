@@ -55,6 +55,7 @@ public final class RecorderConfig {
     public int touchCaptureMode = TOUCH_MODE_AUTO;
     public boolean autoHideCursorTyping = true;
     public boolean autoHideCursorMultiTouch = true;
+    public boolean autoHideCursorHardwareMouse = true;
 
     public boolean autoZoomEnabled = true;
     public float autoZoomScale = 1.65f;
@@ -111,6 +112,7 @@ public final class RecorderConfig {
         c.touchCaptureMode = this.touchCaptureMode;
         c.autoHideCursorTyping = this.autoHideCursorTyping;
         c.autoHideCursorMultiTouch = this.autoHideCursorMultiTouch;
+        c.autoHideCursorHardwareMouse = this.autoHideCursorHardwareMouse;
         c.autoZoomEnabled = this.autoZoomEnabled;
         c.autoZoomScale = this.autoZoomScale;
         c.autoZoomSpeed = this.autoZoomSpeed;

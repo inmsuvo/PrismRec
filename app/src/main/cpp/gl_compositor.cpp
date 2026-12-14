@@ -198,6 +198,7 @@ uniform vec3 uTrail[24];
 uniform sampler2D uCursorTex;
 uniform int uHasCursorTex;
 uniform float uCursorAlpha;
+uniform int uHideCursorBody;
 
 float sdSegment(vec2 p, vec2 a, vec2 b) {
     vec2 pa = p - a;
@@ -275,6 +276,7 @@ void main() {
         outCol.a = max(outCol.a, burstA);
     }
 
+    if (uHideCursorBody == 0) {
     vec2 cPos = uCursorPos * uResolution;
     float sz = max(20.0, uCursorSize * uCursorScale);
     vec2 rel = (px - cPos) / sz;
@@ -334,6 +336,7 @@ void main() {
         vec3 col = mix(vec3(0.06, 0.07, 0.1), vec3(1.0), innerM);
         outCol.rgb = mix(outCol.rgb, col, outerM);
         outCol.a = max(outCol.a, outerM);
+    }
     }
 
     outCol.a *= clamp(uCursorAlpha, 0.0, 1.0);
@@ -593,6 +596,16 @@ void GlCompositor::setPillEraseMask(bool enabled, float cx, float cy, float rx, 
     pillRx_ = rx;
     pillRy_ = ry;
     pillAlpha_ = alpha;
+}
+
+void GlCompositor::setHardwareMouseActive(bool active) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    hardwareMouseActive_ = active;
+}
+
+void GlCompositor::onPointerHover(float nx, float ny) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cursor_.onPointerHover(nx, ny);
 }
 
 void GlCompositor::setCursorSuppressed(bool suppressed) {
@@ -933,6 +946,7 @@ void GlCompositor::drawCursorPass(const ZoomViewport& vp, const CanvasSettings& 
     std::array<TrailPoint, CursorPhysics::kMaxTrail> trailCopy;
     int tCount = 0;
     std::array<RippleEvent, CursorPhysics::kMaxRipples> ripplesCopy;
+    bool hwMouse = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         cs = cursor_.state();
@@ -940,9 +954,13 @@ void GlCompositor::drawCursorPass(const ZoomViewport& vp, const CanvasSettings& 
         trailCopy = cursor_.trail();
         tCount = cursor_.trailCount();
         ripplesCopy = cursor_.ripples();
+        hwMouse = hardwareMouseActive_;
     }
 
     if (!cfg.enabled || !cs.visible || cs.alpha <= 0.005f) return;
+    if (hwMouse) {
+        tCount = 0;
+    }
 
     {
         std::vector<uint8_t> uploadBuf;
@@ -1016,7 +1034,9 @@ void GlCompositor::drawCursorPass(const ZoomViewport& vp, const CanvasSettings& 
     if (tCount > 0) {
         glUniform3fv(glGetUniformLocation(cursorProg_, "uTrail"), tCount, trailBuf);
     }
+    if (hwMouse && rCount == 0) return;
     glUniform1f(glGetUniformLocation(cursorProg_, "uCursorAlpha"), cs.alpha);
+    glUniform1i(glGetUniformLocation(cursorProg_, "uHideCursorBody"), hwMouse ? 1 : 0);
     if (cursorTexId_ != 0) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, cursorTexId_);

@@ -508,6 +508,12 @@ fun SettingsScreen(
                                             checked = config.autoHideCursorMultiTouch,
                                             onCheckedChange = { onConfigChange(config.copy().apply { autoHideCursorMultiTouch = it }) }
                                         )
+                                        PrismToggleRow(
+                                            title = "Hide Fake Cursor on Real Mouse",
+                                            subtitle = "Hide rendered cursor when USB/Bluetooth mouse is connected, keeping auto-zoom & follow active",
+                                            checked = config.autoHideCursorHardwareMouse,
+                                            onCheckedChange = { onConfigChange(config.copy().apply { autoHideCursorHardwareMouse = it }) }
+                                        )
                                         PrismColorRow(
                                             title = "Cursor Accent",
                                             colors = listOf(0xFFFF521B.toInt(), 0xFFE5A00D.toInt(), 0xFF34C77B.toInt(), 0xFF38BDF8.toInt(), 0xFFF4F2EC.toInt()),

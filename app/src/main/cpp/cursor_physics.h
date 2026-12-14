@@ -53,6 +53,7 @@ public:
     void onTouchMove(float normX, float normY);
     void onTouchUp(float normX, float normY);
     void onElementFocus(float normX, float normY);
+    void onPointerHover(float normX, float normY);
     void step(float dtSec);
 
     const CursorState& state() const { return state_; }

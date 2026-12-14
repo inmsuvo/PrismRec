@@ -1,6 +1,11 @@
 package com.suvo.prismrec.core;
 
+import android.content.Context;
 import android.content.pm.PackageManager;
+import android.hardware.input.InputManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.InputDevice;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -18,10 +23,12 @@ public final class TouchCaptureManager {
         void onTouchMove(float normX, float normY);
         void onTouchUp(float normX, float normY);
         void onElementFocus(float normX, float normY);
+        void onPointerHover(float normX, float normY);
         void onPasswordFieldBounds(float left, float top, float right, float bottom);
         void onPasswordFieldCleared();
         void onMultiTouchChanged(boolean multiTouchActive);
         void onTypingContextChanged(boolean imeVisible, float imeTopNorm, boolean textAction);
+        void onHardwareMouseChanged(boolean connected);
     }
 
     private static final Pattern HEX_VAL = Pattern.compile("\\s([0-9a-fA-F]{8})\\s*$");
@@ -32,6 +39,15 @@ public final class TouchCaptureManager {
     private Thread shizukuThread;
     private Process shizukuProcess;
     private boolean usingShizuku = false;
+
+    private InputManager inputManager;
+    private InputManager.InputDeviceListener inputDeviceListener;
+    private volatile boolean hardwareMouseConnected = false;
+    private volatile float syncMouseX = 0.5f;
+    private volatile float syncMouseY = 0.5f;
+    private volatile boolean hasSyncMousePos = false;
+    private int screenWidthPx = 1080;
+    private int screenHeightPx = 1920;
 
     public TouchCaptureManager(Callback callback) {
         this.callback = callback;
@@ -46,13 +62,71 @@ public final class TouchCaptureManager {
         }
     }
 
+    public static boolean isHardwareMouseConnected(Context context) {
+        if (context == null) return false;
+        try {
+            InputManager im = (InputManager) context.getApplicationContext().getSystemService(Context.INPUT_SERVICE);
+            return hasPhysicalMouse(im);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean hasPhysicalMouse(InputManager im) {
+        if (im == null) return false;
+        int[] ids = im.getInputDeviceIds();
+        if (ids == null) return false;
+        for (int id : ids) {
+            InputDevice dev = im.getInputDevice(id);
+            if (dev == null || dev.isVirtual()) continue;
+            int src = dev.getSources();
+            if ((src & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+                || (src & InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+                || (src & InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public boolean isUsingShizuku() {
         return usingShizuku;
     }
 
-    public void start(int mode, boolean autoBlurPasswords) {
+    public void start(Context context, int mode, boolean autoBlurPasswords, int screenW, int screenH) {
         stop();
         running = true;
+        this.screenWidthPx = Math.max(480, screenW);
+        this.screenHeightPx = Math.max(480, screenH);
+
+        if (context != null) {
+            try {
+                inputManager = (InputManager) context.getApplicationContext().getSystemService(Context.INPUT_SERVICE);
+                if (inputManager != null) {
+                    boolean detected = hasPhysicalMouse(inputManager);
+                    hardwareMouseConnected = detected;
+                    callback.onHardwareMouseChanged(detected);
+                    inputDeviceListener = new InputManager.InputDeviceListener() {
+                        @Override
+                        public void onInputDeviceAdded(int deviceId) {
+                            refreshHardwareMouseState();
+                        }
+
+                        @Override
+                        public void onInputDeviceRemoved(int deviceId) {
+                            refreshHardwareMouseState();
+                        }
+
+                        @Override
+                        public void onInputDeviceChanged(int deviceId) {
+                            refreshHardwareMouseState();
+                        }
+                    };
+                    inputManager.registerInputDeviceListener(inputDeviceListener, new Handler(Looper.getMainLooper()));
+                }
+            } catch (Throwable ignored) {
+            }
+        }
 
         boolean tryShizuku = (mode == RecorderConfig.TOUCH_MODE_AUTO || mode == RecorderConfig.TOUCH_MODE_SHIZUKU)
             && isShizukuReady();
@@ -67,9 +141,20 @@ public final class TouchCaptureManager {
         PrismAccessibilityService.setListener(new PrismAccessibilityService.Listener() {
             @Override
             public void onElementTap(float normX, float normY) {
+                syncMouseX = normX;
+                syncMouseY = normY;
+                hasSyncMousePos = true;
                 if (!usingShizuku) {
                     callback.onElementFocus(normX, normY);
                 }
+            }
+
+            @Override
+            public void onPointerHover(float normX, float normY) {
+                syncMouseX = normX;
+                syncMouseY = normY;
+                hasSyncMousePos = true;
+                callback.onPointerHover(normX, normY);
             }
 
             @Override
@@ -93,9 +178,24 @@ public final class TouchCaptureManager {
         });
     }
 
+    private void refreshHardwareMouseState() {
+        boolean detected = hasPhysicalMouse(inputManager);
+        if (detected != hardwareMouseConnected) {
+            hardwareMouseConnected = detected;
+            callback.onHardwareMouseChanged(detected);
+        }
+    }
+
     public void stop() {
         running = false;
         PrismAccessibilityService.setListener(null);
+        if (inputManager != null && inputDeviceListener != null) {
+            try {
+                inputManager.unregisterInputDeviceListener(inputDeviceListener);
+            } catch (Throwable ignored) {
+            }
+            inputDeviceListener = null;
+        }
         if (shizukuProcess != null) {
             try {
                 shizukuProcess.destroy();
@@ -156,8 +256,54 @@ public final class TouchCaptureManager {
                     int activeFingers = 0;
                     boolean multiTouchSuppressed = false;
 
+                    float mouseX = 0.5f;
+                    float mouseY = 0.5f;
+                    int mouseDx = 0;
+                    int mouseDy = 0;
+                    boolean mouseDirty = false;
+                    boolean mouseBtnDown = false;
+                    boolean mouseJustDown = false;
+                    boolean mouseJustUp = false;
+
                     while (running && (line = br.readLine()) != null) {
-                        if (line.contains("ABS_MT_SLOT")) {
+                        if (hasSyncMousePos) {
+                            mouseX = syncMouseX;
+                            mouseY = syncMouseY;
+                            hasSyncMousePos = false;
+                        }
+                        if (line.contains("REL_X")) {
+                            int dx = parseSignedHexTail(line);
+                            if (dx != 0) {
+                                mouseDx += dx;
+                                mouseDirty = true;
+                                if (!hardwareMouseConnected) {
+                                    hardwareMouseConnected = true;
+                                    callback.onHardwareMouseChanged(true);
+                                }
+                            }
+                        } else if (line.contains("REL_Y")) {
+                            int dy = parseSignedHexTail(line);
+                            if (dy != 0) {
+                                mouseDy += dy;
+                                mouseDirty = true;
+                                if (!hardwareMouseConnected) {
+                                    hardwareMouseConnected = true;
+                                    callback.onHardwareMouseChanged(true);
+                                }
+                            }
+                        } else if (line.contains("BTN_LEFT") || line.contains("BTN_MOUSE")) {
+                            if (line.contains("DOWN")) {
+                                if (!hardwareMouseConnected) {
+                                    hardwareMouseConnected = true;
+                                    callback.onHardwareMouseChanged(true);
+                                }
+                                mouseBtnDown = true;
+                                mouseJustDown = true;
+                            } else if (line.contains("UP")) {
+                                mouseBtnDown = false;
+                                mouseJustUp = true;
+                            }
+                        } else if (line.contains("ABS_MT_SLOT")) {
                             int v = parseHexTail(line);
                             if (v >= 0 && v < slotActive.length) {
                                 currentSlot = v;
@@ -238,6 +384,29 @@ public final class TouchCaptureManager {
                                 }
                             }
                         } else if (line.contains("SYN_REPORT")) {
+                            if (mouseDirty) {
+                                float scaleX = Math.max(480.0f, screenWidthPx * 0.85f);
+                                float scaleY = Math.max(480.0f, screenHeightPx * 0.85f);
+                                mouseX = Math.max(0.0f, Math.min(1.0f, mouseX + (mouseDx / scaleX)));
+                                mouseY = Math.max(0.0f, Math.min(1.0f, mouseY + (mouseDy / scaleY)));
+                                mouseDx = 0;
+                                mouseDy = 0;
+                                mouseDirty = false;
+                                if (mouseBtnDown) {
+                                    callback.onTouchMove(mouseX, mouseY);
+                                } else {
+                                    callback.onPointerHover(mouseX, mouseY);
+                                }
+                            }
+                            if (mouseJustDown) {
+                                callback.onTouchDown(mouseX, mouseY);
+                                mouseJustDown = false;
+                            }
+                            if (mouseJustUp) {
+                                callback.onTouchUp(mouseX, mouseY);
+                                mouseJustUp = false;
+                            }
+
                             if (multiTouchSuppressed) {
                                 justDown = false;
                                 justUp = false;
@@ -274,5 +443,17 @@ public final class TouchCaptureManager {
             }
         }
         return -1;
+    }
+
+    private static int parseSignedHexTail(String line) {
+        Matcher m = HEX_VAL.matcher(line);
+        if (m.find()) {
+            try {
+                return (int) Long.parseLong(m.group(1), 16);
+            } catch (NumberFormatException ignored) {
+                return 0;
+            }
+        }
+        return 0;
     }
 }
