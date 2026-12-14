@@ -278,7 +278,7 @@ fun VideoEditorScreen(
                         .aspectRatio(videoAspect)
                 )
 
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = !isPlaying,
                     enter = fadeIn(),
                     exit = fadeOut()
