@@ -92,7 +92,7 @@ public final class RecorderConfig {
 
     // Post-recording GPU Motion Blur
     public boolean postMotionBlurEnabled = false;
-    public float postMotionBlurStrength = 0.50f;
+    public float postMotionBlurStrength = 0.65f;
 
     public RecorderConfig copy() {
         RecorderConfig c = new RecorderConfig();

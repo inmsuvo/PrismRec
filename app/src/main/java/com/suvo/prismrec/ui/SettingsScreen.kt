@@ -170,7 +170,7 @@ fun SettingsScreen(
                         }
                         item {
                             PrismPanel {
-                                PrismSectionTitle("Motion Blur", "GPU shutter blur applied automatically after recording stops")
+                                PrismSectionTitle("Motion Blur", "Optical-flow directional shutter blur applied after recording stops")
                                 PrismToggleRow(
                                     title = "Post-Recording Motion Blur",
                                     subtitle = "Smooths fast scrolls, swipes & zoom while keeping static text crisp",
@@ -187,8 +187,8 @@ fun SettingsScreen(
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             listOf(
                                                 "Subtle" to 0.35f,
-                                                "Natural" to 0.52f,
-                                                "Cinematic" to 0.72f
+                                                "Smooth" to 0.65f,
+                                                "Pro" to 0.90f
                                             ).forEach { (label, valF) ->
                                                 PrismOptionChip(
                                                     label = label,
@@ -203,7 +203,7 @@ fun SettingsScreen(
                                             title = "Shutter Strength",
                                             valueLabel = "${(config.postMotionBlurStrength * 100).roundToInt()}%",
                                             value = config.postMotionBlurStrength,
-                                            range = 0.20f..0.85f,
+                                            range = 0.20f..1.00f,
                                             onValueChange = { onConfigChange(config.copy().apply { postMotionBlurStrength = it }) }
                                         )
                                     }

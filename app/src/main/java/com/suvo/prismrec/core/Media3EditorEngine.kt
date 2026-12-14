@@ -94,6 +94,10 @@ data class TextOverlaySpec(
 data class Media3ProjectSpec(
     val clips: List<EditorClipSpec>,
     val aspectPreset: AspectPreset = AspectPreset.ORIGINAL,
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
     val zoomCrop: Float = 1.0f,
     val rotationDeg: Int = 0,
     val flipHorizontal: Boolean = false,
@@ -102,7 +106,7 @@ data class Media3ProjectSpec(
     val contrast: Float = 0.0f,     // -0.5 .. +0.5
     val saturation: Float = 0.0f,   // -100 .. +100
     val motionBlurEnabled: Boolean = false,
-    val motionBlurStrength: Float = 0.50f,
+    val motionBlurStrength: Float = 0.65f,
     val textOverlay: TextOverlaySpec = TextOverlaySpec()
 )
 
@@ -122,7 +126,22 @@ object Media3EditorEngine {
     ): List<Effect> {
         val effects = mutableListOf<Effect>()
 
-        // 1. Zoom / Crop
+        // 1a. Explicit Interactive Frame Crop (normalized 0..1 -> Media3 NDC -1..+1)
+        val hasCustomCrop = spec.cropLeft > 0.005f || spec.cropTop > 0.005f ||
+            spec.cropRight < 0.995f || spec.cropBottom < 0.995f
+        if (hasCustomCrop) {
+            val cL = spec.cropLeft.coerceIn(0f, 0.85f)
+            val cR = spec.cropRight.coerceIn(cL + 0.15f, 1f)
+            val cT = spec.cropTop.coerceIn(0f, 0.85f)
+            val cB = spec.cropBottom.coerceIn(cT + 0.15f, 1f)
+            val ndcLeft = cL * 2f - 1f
+            val ndcRight = cR * 2f - 1f
+            val ndcBottom = (1f - cB) * 2f - 1f
+            val ndcTop = (1f - cT) * 2f - 1f
+            effects.add(Crop(ndcLeft, ndcRight, ndcBottom, ndcTop))
+        }
+
+        // 1b. Center Zoom Crop
         if (spec.zoomCrop > 1.02f) {
             val inv = (1f / spec.zoomCrop.coerceIn(1.0f, 2.5f)).coerceIn(0.35f, 1.0f)
             effects.add(Crop(-inv, inv, -inv, inv))
@@ -200,9 +219,9 @@ object Media3EditorEngine {
             effects.add(HslAdjustment.Builder().adjustSaturation(spec.saturation.coerceIn(-100f, 100f)).build())
         }
 
-        // 5b. GPU Temporal Motion Blur (applied before text so text stays crisp)
+        // 5b. GPU Optical-Flow Directional Motion Blur (applied before text so text stays crisp)
         if (spec.motionBlurEnabled && spec.motionBlurStrength > 0.05f) {
-            effects.add(MotionBlurGlEffect(spec.motionBlurStrength.coerceIn(0.10f, 0.85f)))
+            effects.add(MotionBlurGlEffect(spec.motionBlurStrength.coerceIn(0.10f, 1.0f)))
         }
 
         // 6. Text Overlay Burn-In
@@ -361,7 +380,7 @@ object Media3EditorEngine {
 
                 val mediaItem = MediaItem.fromUri(Uri.fromFile(inputFile))
                 val edited = EditedMediaItem.Builder(mediaItem)
-                    .setEffects(Effects(emptyList(), listOf(MotionBlurGlEffect(strength.coerceIn(0.10f, 0.85f)))))
+                    .setEffects(Effects(emptyList(), listOf(MotionBlurGlEffect(strength.coerceIn(0.10f, 1.0f)))))
                     .build()
 
                 val progressHolder = ProgressHolder()

@@ -9,6 +9,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +47,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Pause
@@ -77,24 +82,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem
@@ -128,6 +136,10 @@ private data class EditorUndoState(
     val clips: List<EditorClipSpec>,
     val selectedClipId: Long,
     val aspectPreset: AspectPreset,
+    val cropLeft: Float,
+    val cropTop: Float,
+    val cropRight: Float,
+    val cropBottom: Float,
     val zoomCrop: Float,
     val rotationDeg: Int,
     val flipHorizontal: Boolean,
@@ -175,8 +187,13 @@ fun VideoEditorScreen(
     var playheadOutMs by remember(file) { mutableLongStateOf(0L) }
     var lastSeekWallMs by remember(file) { mutableLongStateOf(0L) }
 
-    // Visual editing parameters (all burned into MP4 via Media3 Transformer!)
+    // Visual editing parameters (all burned into MP4 via Media3 Transformer)
     var aspectPreset by remember(file) { mutableStateOf(AspectPreset.ORIGINAL) }
+    var cropLeft by remember(file) { mutableFloatStateOf(0f) }
+    var cropTop by remember(file) { mutableFloatStateOf(0f) }
+    var cropRight by remember(file) { mutableFloatStateOf(1f) }
+    var cropBottom by remember(file) { mutableFloatStateOf(1f) }
+    var isCropMode by remember(file) { mutableStateOf(false) }
     var zoomCrop by remember(file) { mutableFloatStateOf(1.0f) }
     var rotationDeg by remember(file) { mutableIntStateOf(0) }
     var flipHorizontal by remember(file) { mutableStateOf(false) }
@@ -185,16 +202,18 @@ fun VideoEditorScreen(
     var contrast by remember(file) { mutableFloatStateOf(0f) }
     var saturation by remember(file) { mutableFloatStateOf(0f) }
     var motionBlurEnabled by remember(file) { mutableStateOf(false) }
-    var motionBlurStrength by remember(file) { mutableFloatStateOf(0.50f) }
+    var motionBlurStrength by remember(file) { mutableFloatStateOf(0.65f) }
     var textOverlay by remember(file) { mutableStateOf(TextOverlaySpec()) }
 
     // Undo / Redo
     var undoStack by remember(file) { mutableStateOf<List<EditorUndoState>>(emptyList()) }
     var redoStack by remember(file) { mutableStateOf<List<EditorUndoState>>(emptyList()) }
 
-    // Timeline zoom & bottom tab (0=Edit, 1=Speed, 2=Canvas, 3=Text, 4=Filters, 5=Adjust)
+    // Timeline zoom (visual track scale ONLY — never affects video!) & bottom tab
+    // 0=Edit, 1=Speed, 2=Crop, 3=Text, 4=Filters, 5=Adjust
     var timelineZoom by remember { mutableFloatStateOf(1.0f) }
     var activeTab by remember { mutableIntStateOf(0) }
+    var isTrimmingClip by remember { mutableStateOf(false) }
 
     var isExporting by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
@@ -208,18 +227,71 @@ fun VideoEditorScreen(
 
     val dpPerSec = 44f * timelineZoom
     val pxPerSec = with(density) { dpPerSec.dp.toPx() }.coerceAtLeast(20f)
-    val totalTrackPx = ((totalOutputMs / 1000f) * pxPerSec).coerceAtLeast(1f)
+    val minClipPx = with(density) { 26.dp.toPx() }
 
     val latestClips by rememberUpdatedState(clips)
     val latestDurationMs by rememberUpdatedState(durationMs)
     val latestPxPerSec by rememberUpdatedState(pxPerSec)
+    val latestMinClipPx by rememberUpdatedState(minClipPx)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestPlayheadOutMs by rememberUpdatedState(playheadOutMs)
 
     val selectedClip = clips.firstOrNull { it.id == selectedClipId } ?: clips.firstOrNull()
+
+    fun clipRenderedWidthPx(clip: EditorClipSpec, pps: Float = latestPxPerSec): Float {
+        return max(latestMinClipPx, (clip.effectiveDurationMs / 1000f) * pps)
+    }
+
+    // Exact 1:1 piece-wise mapping between timeline milliseconds and rendered track pixels (zero drift across splits!)
+    fun outputMsToTrackPx(outMs: Long, segs: List<EditorClipSpec> = latestClips, pps: Float = latestPxPerSec): Float {
+        var accMs = 0L
+        var accPx = 0f
+        val target = max(0L, outMs)
+        for (seg in segs) {
+            val dur = seg.effectiveDurationMs
+            val wPx = clipRenderedWidthPx(seg, pps)
+            if (target <= accMs + dur) {
+                val frac = ((target - accMs).toFloat() / max(1L, dur).toFloat()).coerceIn(0f, 1f)
+                return accPx + frac * wPx
+            }
+            accMs += dur
+            accPx += wPx
+        }
+        return accPx
+    }
+
+    fun trackPxToOutputMs(px: Float, segs: List<EditorClipSpec> = latestClips, pps: Float = latestPxPerSec): Long {
+        var accMs = 0L
+        var accPx = 0f
+        val targetPx = max(0f, px)
+        for (seg in segs) {
+            val dur = seg.effectiveDurationMs
+            val wPx = clipRenderedWidthPx(seg, pps)
+            if (targetPx <= accPx + wPx) {
+                val frac = ((targetPx - accPx) / max(1f, wPx)).coerceIn(0f, 1f)
+                return accMs + (frac * dur).toLong()
+            }
+            accMs += dur
+            accPx += wPx
+        }
+        return accMs
+    }
+
+    fun pausePlayback() {
+        if (isPlaying || exoPlayer.isPlaying) {
+            try { exoPlayer.pause() } catch (_: Throwable) {}
+            isPlaying = false
+        }
+    }
 
     fun snapshot(): EditorUndoState = EditorUndoState(
         clips = clips,
         selectedClipId = selectedClipId,
         aspectPreset = aspectPreset,
+        cropLeft = cropLeft,
+        cropTop = cropTop,
+        cropRight = cropRight,
+        cropBottom = cropBottom,
         zoomCrop = zoomCrop,
         rotationDeg = rotationDeg,
         flipHorizontal = flipHorizontal,
@@ -237,25 +309,7 @@ fun VideoEditorScreen(
         redoStack = emptyList()
     }
 
-    fun restore(s: EditorUndoState) {
-        clips = s.clips
-        selectedClipId = s.selectedClipId
-        aspectPreset = s.aspectPreset
-        zoomCrop = s.zoomCrop
-        rotationDeg = s.rotationDeg
-        flipHorizontal = s.flipHorizontal
-        filterPreset = s.filterPreset
-        brightness = s.brightness
-        contrast = s.contrast
-        saturation = s.saturation
-        motionBlurEnabled = s.motionBlurEnabled
-        motionBlurStrength = s.motionBlurStrength
-        textOverlay = s.textOverlay
-        val newTotal = max(250L, s.clips.sumOf { it.effectiveDurationMs })
-        playheadOutMs = playheadOutMs.coerceIn(0L, newTotal)
-    }
-
-    fun mapOutputToClip(outMs: Long, segs: List<EditorClipSpec> = clips): Pair<Int, Long> {
+    fun mapOutputToClip(outMs: Long, segs: List<EditorClipSpec> = latestClips): Pair<Int, Long> {
         var acc = 0L
         val total = max(250L, segs.sumOf { it.effectiveDurationMs })
         val clamped = outMs.coerceIn(0L, total)
@@ -272,7 +326,7 @@ fun VideoEditorScreen(
         return Pair(0, segs.firstOrNull()?.startMs ?: 0L)
     }
 
-    fun clipStartOutMs(index: Int, segs: List<EditorClipSpec> = clips): Long {
+    fun clipStartOutMs(index: Int, segs: List<EditorClipSpec> = latestClips): Long {
         var acc = 0L
         for (i in 0 until min(index, segs.size)) {
             acc += segs[i].effectiveDurationMs
@@ -288,8 +342,8 @@ fun VideoEditorScreen(
         }
     }
 
-    fun seekToOutput(targetOutMs: Long, syncScroll: Boolean, throttle: Boolean = false) {
-        val segs = latestClips
+    fun seekToOutput(targetOutMs: Long, syncScroll: Boolean, throttle: Boolean = false, segsOverride: List<EditorClipSpec>? = null) {
+        val segs = segsOverride ?: latestClips
         val total = max(250L, segs.sumOf { it.effectiveDurationMs })
         val clamped = targetOutMs.coerceIn(0L, total)
         playheadOutMs = clamped
@@ -298,7 +352,7 @@ fun VideoEditorScreen(
         segs.getOrNull(idx)?.let { applyClipPlaybackParams(it) }
 
         if (syncScroll) {
-            val targetPx = ((clamped / 1000f) * latestPxPerSec).roundToInt()
+            val targetPx = outputMsToTrackPx(clamped, segs, latestPxPerSec).roundToInt()
             scope.launch {
                 programmaticScroll = true
                 scrollState.scrollTo(targetPx)
@@ -307,7 +361,7 @@ fun VideoEditorScreen(
         }
 
         val now = System.currentTimeMillis()
-        if (throttle && (now - lastSeekWallMs) < 55L) return
+        if (throttle && (now - lastSeekWallMs) < 48L) return
         lastSeekWallMs = now
         try {
             exoPlayer.seekTo(srcMs)
@@ -315,29 +369,54 @@ fun VideoEditorScreen(
         }
     }
 
+    fun restore(s: EditorUndoState) {
+        pausePlayback()
+        clips = s.clips
+        selectedClipId = s.selectedClipId
+        aspectPreset = s.aspectPreset
+        cropLeft = s.cropLeft
+        cropTop = s.cropTop
+        cropRight = s.cropRight
+        cropBottom = s.cropBottom
+        zoomCrop = s.zoomCrop
+        rotationDeg = s.rotationDeg
+        flipHorizontal = s.flipHorizontal
+        filterPreset = s.filterPreset
+        brightness = s.brightness
+        contrast = s.contrast
+        saturation = s.saturation
+        motionBlurEnabled = s.motionBlurEnabled
+        motionBlurStrength = s.motionBlurStrength
+        textOverlay = s.textOverlay
+        val newTotal = max(250L, s.clips.sumOf { it.effectiveDurationMs })
+        seekToOutput(playheadOutMs.coerceIn(0L, newTotal), syncScroll = true, throttle = false, segsOverride = s.clips)
+    }
+
     fun togglePlayPause() {
         if (isPlaying) {
-            exoPlayer.pause()
-            isPlaying = false
+            pausePlayback()
         } else {
-            if (playheadOutMs >= totalOutputMs - 60L) {
-                seekToOutput(0L, syncScroll = true, throttle = false)
+            val segs = latestClips
+            val total = max(250L, segs.sumOf { it.effectiveDurationMs })
+            if (playheadOutMs >= total - 60L) {
+                seekToOutput(0L, syncScroll = true, throttle = false, segsOverride = segs)
             } else {
-                val (idx, srcMs) = mapOutputToClip(playheadOutMs)
+                val (idx, srcMs) = mapOutputToClip(playheadOutMs, segs)
                 activeClipIndex = idx
-                clips.getOrNull(idx)?.let { applyClipPlaybackParams(it) }
-                exoPlayer.seekTo(srcMs)
+                segs.getOrNull(idx)?.let { applyClipPlaybackParams(it) }
+                try { exoPlayer.seekTo(srcMs) } catch (_: Throwable) {}
             }
-            exoPlayer.play()
+            try { exoPlayer.play() } catch (_: Throwable) {}
             isPlaying = true
         }
     }
 
     fun splitAtCenterPlayhead() {
-        val (idx, srcMs) = mapOutputToClip(playheadOutMs)
+        pausePlayback()
+        val (idx, srcMs) = mapOutputToClip(playheadOutMs, clips)
         val seg = clips.getOrNull(idx) ?: return
         if (srcMs <= seg.startMs + 250L || srcMs >= seg.endMs - 250L) {
-            Toast.makeText(context, "Scroll timeline so a clip is under the white line to split", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Move timeline so a clip is under the white line to split", Toast.LENGTH_SHORT).show()
             return
         }
         pushUndo()
@@ -349,9 +428,11 @@ fun VideoEditorScreen(
         updated.add(idx + 1, right)
         clips = updated
         selectedClipId = rightId
+        seekToOutput(playheadOutMs, syncScroll = true, throttle = false, segsOverride = updated)
     }
 
     fun deleteSelectedClip() {
+        pausePlayback()
         if (clips.size <= 1) {
             Toast.makeText(context, "Keep at least 1 clip", Toast.LENGTH_SHORT).show()
             return
@@ -361,12 +442,15 @@ fun VideoEditorScreen(
         val updated = clips.toMutableList()
         updated.removeAt(idx)
         clips = updated
-        selectedClipId = updated[min(idx, updated.lastIndex)].id
+        val nextSelIdx = min(idx, updated.lastIndex)
+        selectedClipId = updated[nextSelIdx].id
         val newTotal = max(250L, updated.sumOf { it.effectiveDurationMs })
-        seekToOutput(playheadOutMs.coerceIn(0L, newTotal), syncScroll = true, throttle = false)
+        val clampedOut = min(clipStartOutMs(nextSelIdx, updated), newTotal)
+        seekToOutput(clampedOut, syncScroll = true, throttle = false, segsOverride = updated)
     }
 
     fun duplicateSelectedClip() {
+        pausePlayback()
         val idx = clips.indexOfFirst { it.id == selectedClipId }.takeIf { it >= 0 } ?: return
         pushUndo()
         val copyId = nextClipId++
@@ -374,9 +458,11 @@ fun VideoEditorScreen(
         updated.add(idx + 1, clips[idx].copy(id = copyId))
         clips = updated
         selectedClipId = copyId
+        seekToOutput(playheadOutMs, syncScroll = true, throttle = false, segsOverride = updated)
     }
 
     fun moveSelectedClip(delta: Int) {
+        pausePlayback()
         val idx = clips.indexOfFirst { it.id == selectedClipId }.takeIf { it >= 0 } ?: return
         val target = idx + delta
         if (target !in clips.indices) return
@@ -385,15 +471,18 @@ fun VideoEditorScreen(
         val item = updated.removeAt(idx)
         updated.add(target, item)
         clips = updated
+        seekToOutput(clipStartOutMs(target, updated), syncScroll = true, throttle = false, segsOverride = updated)
     }
 
     fun updateSelectedClip(transform: (EditorClipSpec) -> EditorClipSpec) {
+        pausePlayback()
         val idx = clips.indexOfFirst { it.id == selectedClipId }.takeIf { it >= 0 } ?: return
         pushUndo()
         val updated = clips.toMutableList()
         updated[idx] = transform(updated[idx])
         clips = updated
         applyClipPlaybackParams(updated[idx])
+        seekToOutput(playheadOutMs, syncScroll = true, throttle = false, segsOverride = updated)
     }
 
     // Load metadata & filmstrip
@@ -402,10 +491,12 @@ fun VideoEditorScreen(
         meta = probed
         val dur = max(1000L, probed.durationMs)
         durationMs = dur
-        clips = listOf(EditorClipSpec(1L, 0L, dur))
+        val initClips = listOf(EditorClipSpec(1L, 0L, dur))
+        clips = initClips
         selectedClipId = 1L
         nextClipId = 2L
         playheadOutMs = 0L
+        activeClipIndex = 0
         filmstrip = withContext(Dispatchers.IO) { VideoEditorEngine.extractFilmstrip(file, 24) }
     }
 
@@ -413,8 +504,7 @@ fun VideoEditorScreen(
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                exoPlayer.pause()
-                isPlaying = false
+                pausePlayback()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -424,53 +514,76 @@ fun VideoEditorScreen(
         }
     }
 
-    // Center-playhead user scroll -> smooth frame scrub!
+    // Keep playhead anchored to exact same timestamp when zooming timeline clips in/out!
+    LaunchedEffect(timelineZoom) {
+        val targetPx = outputMsToTrackPx(latestPlayheadOutMs, latestClips, latestPxPerSec).roundToInt()
+        programmaticScroll = true
+        scrollState.scrollTo(targetPx)
+        programmaticScroll = false
+    }
+
+    // User scrolls timeline -> immediately pause playback if running, then scrub frame 1:1!
     LaunchedEffect(scrollState.value, scrollState.isScrollInProgress) {
-        if (!programmaticScroll && !isPlaying && scrollState.isScrollInProgress) {
-            val outMs = ((scrollState.value / latestPxPerSec) * 1000f).toLong()
+        if (!programmaticScroll && !isTrimmingClip && scrollState.isScrollInProgress) {
+            if (isPlaying) {
+                pausePlayback()
+            }
+            val outMs = trackPxToOutputMs(scrollState.value.toFloat(), latestClips, latestPxPerSec)
             seekToOutput(outMs, syncScroll = false, throttle = true)
         }
     }
     LaunchedEffect(scrollState.isScrollInProgress) {
-        if (!scrollState.isScrollInProgress && !programmaticScroll && !isPlaying) {
-            val outMs = ((scrollState.value / latestPxPerSec) * 1000f).toLong()
+        if (!scrollState.isScrollInProgress && !programmaticScroll && !isPlaying && !isTrimmingClip) {
+            val outMs = trackPxToOutputMs(scrollState.value.toFloat(), latestClips, latestPxPerSec)
             seekToOutput(outMs, syncScroll = false, throttle = false)
         }
     }
 
-    // Multi-clip playback loop -> glides timeline smoothly under center playhead!
+    // Strict clip-connected playback loop: ExoPlayer NEVER escapes active clip bounds!
     LaunchedEffect(isPlaying) {
         while (isPlaying) {
             val segs = latestClips
-            val seg = segs.getOrNull(activeClipIndex)
-            if (seg == null) {
-                exoPlayer.pause()
-                isPlaying = false
-            } else {
-                val pos = exoPlayer.currentPosition
-                if (pos >= seg.endMs - 35L) {
-                    if (activeClipIndex < segs.lastIndex) {
-                        activeClipIndex += 1
-                        val nextSeg = segs[activeClipIndex]
-                        applyClipPlaybackParams(nextSeg)
-                        exoPlayer.seekTo(nextSeg.startMs)
-                        playheadOutMs = clipStartOutMs(activeClipIndex, segs)
-                    } else {
-                        exoPlayer.pause()
-                        isPlaying = false
-                        playheadOutMs = max(250L, segs.sumOf { it.effectiveDurationMs })
-                    }
-                } else {
-                    val rawOff = (pos - seg.startMs).coerceIn(0L, seg.rawDurationMs)
-                    val effOff = (rawOff / seg.speed).toLong().coerceIn(0L, seg.effectiveDurationMs)
-                    playheadOutMs = clipStartOutMs(activeClipIndex, segs) + effOff
-                }
-                val targetScroll = ((playheadOutMs / 1000f) * latestPxPerSec).roundToInt()
-                programmaticScroll = true
-                scrollState.scrollTo(targetScroll)
-                programmaticScroll = false
+            if (segs.isEmpty()) {
+                pausePlayback()
+                break
             }
-            delay(33L)
+            if (activeClipIndex !in segs.indices) {
+                activeClipIndex = activeClipIndex.coerceIn(0, segs.lastIndex)
+            }
+            val seg = segs[activeClipIndex]
+            val pos = exoPlayer.currentPosition
+
+            if (pos < seg.startMs - 80L) {
+                // Clamp back into clip start if player drifted before trimmed-in point
+                try { exoPlayer.seekTo(seg.startMs) } catch (_: Throwable) {}
+                playheadOutMs = clipStartOutMs(activeClipIndex, segs)
+            } else if (pos >= seg.endMs - 30L) {
+                if (activeClipIndex < segs.lastIndex) {
+                    activeClipIndex += 1
+                    val nextSeg = segs[activeClipIndex]
+                    applyClipPlaybackParams(nextSeg)
+                    try { exoPlayer.seekTo(nextSeg.startMs) } catch (_: Throwable) {}
+                    playheadOutMs = clipStartOutMs(activeClipIndex, segs)
+                } else {
+                    pausePlayback()
+                    playheadOutMs = max(250L, segs.sumOf { it.effectiveDurationMs })
+                    val endPx = outputMsToTrackPx(playheadOutMs, segs, latestPxPerSec).roundToInt()
+                    programmaticScroll = true
+                    scrollState.scrollTo(endPx)
+                    programmaticScroll = false
+                    break
+                }
+            } else {
+                val rawOff = (pos - seg.startMs).coerceIn(0L, seg.rawDurationMs)
+                val effOff = (rawOff / seg.speed).toLong().coerceIn(0L, seg.effectiveDurationMs)
+                playheadOutMs = clipStartOutMs(activeClipIndex, segs) + effOff
+            }
+
+            val targetScroll = outputMsToTrackPx(playheadOutMs, segs, latestPxPerSec).roundToInt()
+            programmaticScroll = true
+            scrollState.scrollTo(targetScroll)
+            programmaticScroll = false
+            delay(25L)
         }
     }
 
@@ -482,7 +595,16 @@ fun VideoEditorScreen(
     } else {
         rawW.toFloat() / rawH.toFloat()
     }.coerceIn(0.42f, 2.2f)
-    val previewAspect = aspectPreset.ratio ?: sourceAspect
+    val hasCustomCrop = cropLeft > 0.005f || cropTop > 0.005f || cropRight < 0.995f || cropBottom < 0.995f
+    val croppedWFrac = (cropRight - cropLeft).coerceIn(0.15f, 1f)
+    val croppedHFrac = (cropBottom - cropTop).coerceIn(0.15f, 1f)
+    val croppedAspect = (sourceAspect * (croppedWFrac / croppedHFrac)).coerceIn(0.35f, 2.5f)
+    val previewAspect = when {
+        isCropMode -> sourceAspect
+        aspectPreset.ratio != null -> aspectPreset.ratio
+        hasCustomCrop -> croppedAspect
+        else -> sourceAspect
+    }
 
     // Live visual filter overlay tint for instant feedback (exact GPU shaders run on Media3 export)
     val previewTintColor = when (filterPreset) {
@@ -511,7 +633,7 @@ fun VideoEditorScreen(
         ) {
             IconButton(
                 onClick = {
-                    exoPlayer.pause()
+                    pausePlayback()
                     onBack()
                 },
                 modifier = Modifier.size(36.dp)
@@ -528,7 +650,7 @@ fun VideoEditorScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${formatTimeMs(totalOutputMs)}  •  ${clips.size} clip${if (clips.size == 1) "" else "s"}  •  ${aspectPreset.label}${if (motionBlurEnabled) "  •  MB ${(motionBlurStrength * 100).roundToInt()}%" else ""}",
+                    text = "${formatTimeMs(totalOutputMs)}  •  ${clips.size} clip${if (clips.size == 1) "" else "s"}  •  ${if (hasCustomCrop) "Cropped" else aspectPreset.label}${if (motionBlurEnabled) "  •  MB ${(motionBlurStrength * 100).roundToInt()}%" else ""}",
                     color = PrismTokens.TextSecondary,
                     fontSize = 10.5.sp,
                     fontFamily = PrismFonts.Mono
@@ -581,13 +703,17 @@ fun VideoEditorScreen(
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (isExporting) PrismTokens.SurfaceRaised else PrismTokens.Accent)
                     .clickable(enabled = !isExporting) {
-                        exoPlayer.pause()
-                        isPlaying = false
+                        pausePlayback()
+                        isCropMode = false
                         isExporting = true
                         exportProgress = 0f
                         val project = Media3ProjectSpec(
                             clips = clips,
                             aspectPreset = aspectPreset,
+                            cropLeft = cropLeft,
+                            cropTop = cropTop,
+                            cropRight = cropRight,
+                            cropBottom = cropBottom,
                             zoomCrop = zoomCrop,
                             rotationDeg = rotationDeg,
                             flipHorizontal = flipHorizontal,
@@ -643,23 +769,35 @@ fun VideoEditorScreen(
             )
         }
 
-        // 2. LIVE EXOPLAYER PREVIEW STAGE (Aspect Ratio + Zoom + Rotate/Flip + Filter + Text Overlay)
+        // 2. LIVE EXOPLAYER PREVIEW STAGE (with Interactive 4-Corner Crop Overlay!)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .background(Color.Black)
-                .clickable { togglePlayPause() }
+                .clickable(enabled = !isCropMode) { togglePlayPause() }
                 .padding(vertical = 8.dp, horizontal = 14.dp),
             contentAlignment = Alignment.Center
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxHeight()
                     .aspectRatio(previewAspect, matchHeightConstraintsFirst = true)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(0xFF0E0E0D))
             ) {
+                val stageW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                val stageH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+                // Compute live crop preview transform when not actively dragging crop box
+                val cropPreviewScale = if (!isCropMode && hasCustomCrop) {
+                    max(1f / croppedWFrac, 1f / croppedHFrac).coerceIn(1f, 4.5f)
+                } else 1f
+                val cropCenterX = (cropLeft + cropRight) * 0.5f
+                val cropCenterY = (cropTop + cropBottom) * 0.5f
+                val cropTx = if (!isCropMode && hasCustomCrop) (0.5f - cropCenterX) * stageW * cropPreviewScale else 0f
+                val cropTy = if (!isCropMode && hasCustomCrop) (0.5f - cropCenterY) * stageH * cropPreviewScale else 0f
+
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -669,7 +807,7 @@ fun VideoEditorScreen(
                         }
                     },
                     update = { pv ->
-                        pv.resizeMode = if (aspectPreset != AspectPreset.ORIGINAL) {
+                        pv.resizeMode = if (!isCropMode && aspectPreset != AspectPreset.ORIGINAL) {
                             AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                         } else {
                             AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -679,8 +817,11 @@ fun VideoEditorScreen(
                         .fillMaxSize()
                         .graphicsLayer {
                             rotationZ = rotationDeg.toFloat()
-                            scaleX = zoomCrop * (if (flipHorizontal) -1f else 1f)
-                            scaleY = zoomCrop
+                            val effScale = zoomCrop * cropPreviewScale
+                            scaleX = effScale * (if (flipHorizontal) -1f else 1f)
+                            scaleY = effScale
+                            translationX = cropTx
+                            translationY = cropTy
                         }
                 )
 
@@ -698,7 +839,7 @@ fun VideoEditorScreen(
                 }
 
                 // Live Text Overlay preview (matches exact Media3 burn-in position & style)
-                if (textOverlay.text.isNotBlank()) {
+                if (textOverlay.text.isNotBlank() && !isCropMode) {
                     val align = when (textOverlay.position) {
                         TextPosition.TOP -> Alignment.TopCenter
                         TextPosition.CENTER -> Alignment.Center
@@ -720,9 +861,87 @@ fun VideoEditorScreen(
                         )
                     }
                 }
+
+                // INTERACTIVE 4-CORNER CROP OVERLAY (CapCut-style)
+                if (isCropMode) {
+                    val latestCropL by rememberUpdatedState(cropLeft)
+                    val latestCropT by rememberUpdatedState(cropTop)
+                    val latestCropR by rememberUpdatedState(cropRight)
+                    val latestCropB by rememberUpdatedState(cropBottom)
+
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val l = cropLeft * size.width
+                        val t = cropTop * size.height
+                        val r = cropRight * size.width
+                        val b = cropBottom * size.height
+                        val scrim = Color(0xAA000000)
+
+                        // Darkened regions outside crop rect
+                        drawRect(scrim, Offset(0f, 0f), Size(size.width, t))
+                        drawRect(scrim, Offset(0f, b), Size(size.width, size.height - b))
+                        drawRect(scrim, Offset(0f, t), Size(l, b - t))
+                        drawRect(scrim, Offset(r, t), Size(size.width - r, b - t))
+
+                        // Rule-of-thirds grid inside crop rect
+                        val cw = r - l
+                        val ch = b - t
+                        val gridCol = Color(0x55FFFFFF)
+                        drawLine(gridCol, Offset(l + cw / 3f, t), Offset(l + cw / 3f, b), 1f)
+                        drawLine(gridCol, Offset(l + 2f * cw / 3f, t), Offset(l + 2f * cw / 3f, b), 1f)
+                        drawLine(gridCol, Offset(l, t + ch / 3f), Offset(r, t + ch / 3f), 1f)
+                        drawLine(gridCol, Offset(l, t + 2f * ch / 3f), Offset(r, t + 2f * ch / 3f), 1f)
+
+                        // Crisp white border
+                        drawRect(Color.White, Offset(l, t), Size(cw, ch), style = Stroke(width = 2.5f))
+                    }
+
+                    val handleSizePx = with(density) { 30.dp.toPx() }
+                    val halfH = handleSizePx * 0.5f
+
+                    // Top-Left corner handle
+                    CropCornerHandle(
+                        offsetX = (cropLeft * stageW - halfH).roundToInt(),
+                        offsetY = (cropTop * stageH - halfH).roundToInt(),
+                        onDragStart = { pausePlayback(); pushUndo() },
+                        onDrag = { dx, dy ->
+                            cropLeft = (latestCropL + dx / stageW).coerceIn(0f, latestCropR - 0.20f)
+                            cropTop = (latestCropT + dy / stageH).coerceIn(0f, latestCropB - 0.20f)
+                        }
+                    )
+                    // Top-Right corner handle
+                    CropCornerHandle(
+                        offsetX = (cropRight * stageW - halfH).roundToInt(),
+                        offsetY = (cropTop * stageH - halfH).roundToInt(),
+                        onDragStart = { pausePlayback(); pushUndo() },
+                        onDrag = { dx, dy ->
+                            cropRight = (latestCropR + dx / stageW).coerceIn(latestCropL + 0.20f, 1f)
+                            cropTop = (latestCropT + dy / stageH).coerceIn(0f, latestCropB - 0.20f)
+                        }
+                    )
+                    // Bottom-Left corner handle
+                    CropCornerHandle(
+                        offsetX = (cropLeft * stageW - halfH).roundToInt(),
+                        offsetY = (cropBottom * stageH - halfH).roundToInt(),
+                        onDragStart = { pausePlayback(); pushUndo() },
+                        onDrag = { dx, dy ->
+                            cropLeft = (latestCropL + dx / stageW).coerceIn(0f, latestCropR - 0.20f)
+                            cropBottom = (latestCropB + dy / stageH).coerceIn(latestCropT + 0.20f, 1f)
+                        }
+                    )
+                    // Bottom-Right corner handle
+                    CropCornerHandle(
+                        offsetX = (cropRight * stageW - halfH).roundToInt(),
+                        offsetY = (cropBottom * stageH - halfH).roundToInt(),
+                        onDragStart = { pausePlayback(); pushUndo() },
+                        onDrag = { dx, dy ->
+                            cropRight = (latestCropR + dx / stageW).coerceIn(latestCropL + 0.20f, 1f)
+                            cropBottom = (latestCropB + dy / stageH).coerceIn(latestCropT + 0.20f, 1f)
+                        }
+                    )
+                }
             }
 
-            if (!isPlaying) {
+            if (!isPlaying && !isCropMode) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -737,7 +956,7 @@ fun VideoEditorScreen(
             }
         }
 
-        // 3. TRANSPORT + QUICK SPLIT + ZOOM BAR
+        // 3. TRANSPORT + QUICK SPLIT + TIMELINE SCALE BAR
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -746,7 +965,10 @@ fun VideoEditorScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = { seekToOutput(playheadOutMs - 100L, syncScroll = true, throttle = false) },
+                onClick = {
+                    pausePlayback()
+                    seekToOutput(playheadOutMs - 100L, syncScroll = true, throttle = false)
+                },
                 modifier = Modifier.size(28.dp)
             ) {
                 Icon(Icons.Filled.SkipPrevious, contentDescription = "-0.1s", tint = PrismTokens.TextSecondary, modifier = Modifier.size(18.dp))
@@ -767,7 +989,10 @@ fun VideoEditorScreen(
                 )
             }
             IconButton(
-                onClick = { seekToOutput(playheadOutMs + 100L, syncScroll = true, throttle = false) },
+                onClick = {
+                    pausePlayback()
+                    seekToOutput(playheadOutMs + 100L, syncScroll = true, throttle = false)
+                },
                 modifier = Modifier.size(28.dp)
             ) {
                 Icon(Icons.Filled.SkipNext, contentDescription = "+0.1s", tint = PrismTokens.TextSecondary, modifier = Modifier.size(18.dp))
@@ -800,35 +1025,65 @@ fun VideoEditorScreen(
             }
 
             Spacer(modifier = Modifier.width(4.dp))
+            // Timeline scale zoom (only stretches clips for precise touch — never zooms video!)
             IconButton(
-                onClick = { timelineZoom = (timelineZoom - 0.5f).coerceIn(0.5f, 3.5f) },
+                onClick = { timelineZoom = (timelineZoom - 0.5f).coerceIn(0.5f, 4.5f) },
                 modifier = Modifier.size(26.dp)
             ) {
-                Icon(Icons.Filled.ZoomOut, contentDescription = "Zoom Out", tint = PrismTokens.TextSecondary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.ZoomOut, contentDescription = "Timeline Zoom Out", tint = PrismTokens.TextSecondary, modifier = Modifier.size(16.dp))
             }
             IconButton(
-                onClick = { timelineZoom = (timelineZoom + 0.5f).coerceIn(0.5f, 3.5f) },
+                onClick = { timelineZoom = (timelineZoom + 0.5f).coerceIn(0.5f, 4.5f) },
                 modifier = Modifier.size(26.dp)
             ) {
-                Icon(Icons.Filled.ZoomIn, contentDescription = "Zoom In", tint = PrismTokens.TextSecondary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.ZoomIn, contentDescription = "Timeline Zoom In", tint = PrismTokens.TextSecondary, modifier = Modifier.size(16.dp))
             }
         }
 
-        // 4. CAPCUT-STYLE CENTER-PLAYHEAD SCROLLABLE TIMELINE
+        // 4. CAPCUT-STYLE CENTER-PLAYHEAD SCROLLABLE TIMELINE (Touch-to-Pause + 2-Finger Pinch Zoom!)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(106.dp)
+                .height(108.dp)
                 .background(Color(0xFF0E0E0C))
+                // Instant touch-to-pause: grabbing ANY clip immediately stops playback!
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (latestIsPlaying) {
+                            pausePlayback()
+                        }
+                        // Two-finger pinch zoom on timeline (only stretches timeline track, not video)
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressed = ev.changes.count { it.pressed }
+                            if (pressed == 0) break
+                            if (pressed >= 2) {
+                                val z = ev.calculateZoom()
+                                if (abs(z - 1f) > 0.01f) {
+                                    timelineZoom = (timelineZoom * z).coerceIn(0.5f, 4.5f)
+                                    ev.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    }
+                }
         ) {
             val halfViewportDp = maxWidth / 2
             val totalSec = max(1, ceil(totalOutputMs / 1000.0).toInt())
-            val stepSec = if (timelineZoom >= 1.5f) 1 else 2
+            val stepSec = when {
+                timelineZoom >= 2.5f -> 1
+                timelineZoom >= 1.2f -> 2
+                else -> 4
+            }
+            val totalTrackDp = with(density) {
+                outputMsToTrackPx(totalOutputMs, clips, pxPerSec).toDp()
+            }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .horizontalScroll(scrollState)
+                    .horizontalScroll(scrollState, enabled = !isTrimmingClip)
             ) {
                 Row(
                     modifier = Modifier.fillMaxHeight(),
@@ -837,15 +1092,15 @@ fun VideoEditorScreen(
                     Spacer(modifier = Modifier.width(halfViewportDp))
 
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        // Ruler aligned 1:1 with clip blocks
+                        // Ruler aligned 1:1 with exact rendered clip widths
                         Box(
                             modifier = Modifier
-                                .width(((totalOutputMs / 1000f) * dpPerSec).coerceAtLeast(60f).dp)
+                                .width(totalTrackDp.coerceAtLeast(60.dp))
                                 .height(20.dp)
                         ) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 for (s in 0..totalSec) {
-                                    val x = s * pxPerSec
+                                    val x = outputMsToTrackPx(s * 1000L, clips, pxPerSec)
                                     if (x > size.width + 2f) break
                                     val major = (s % stepSec == 0)
                                     drawLine(
@@ -857,7 +1112,7 @@ fun VideoEditorScreen(
                                 }
                             }
                             for (s in 0..totalSec step stepSec) {
-                                val xPx = (s * pxPerSec).roundToInt()
+                                val xPx = outputMsToTrackPx(s * 1000L, clips, pxPerSec).roundToInt()
                                 Text(
                                     text = formatTimeMs(s * 1000L),
                                     color = Color(0xFF8A8A82),
@@ -868,27 +1123,31 @@ fun VideoEditorScreen(
                             }
                         }
 
-                        // Filmstrip clip blocks + cut junction '+' dividers
+                        // Contiguous clip blocks (0dp gap between clips -> zero playhead drift!)
                         Row(
-                            modifier = Modifier.height(64.dp),
+                            modifier = Modifier.height(66.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             clips.forEachIndexed { idx, clip ->
-                                val clipW = max(56f, (clip.effectiveDurationMs / 1000f) * dpPerSec)
+                                val clipWDp = with(density) { clipRenderedWidthPx(clip, pxPerSec).toDp() }
                                 val isSel = clip.id == selectedClipId
 
                                 Box(
                                     modifier = Modifier
-                                        .width(clipW.dp)
+                                        .width(clipWDp)
                                         .fillMaxHeight()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .zIndex(if (isSel) 2f else 1f)
+                                        .clip(RoundedCornerShape(7.dp))
                                         .background(Color(0xFF1A1A18))
                                         .border(
                                             width = if (isSel) 2.dp else 1.dp,
                                             color = if (isSel) Color.White else Color(0xFF3A3A35),
-                                            shape = RoundedCornerShape(8.dp)
+                                            shape = RoundedCornerShape(7.dp)
                                         )
-                                        .clickable { selectedClipId = clip.id }
+                                        .clickable {
+                                            pausePlayback()
+                                            selectedClipId = clip.id
+                                        }
                                 ) {
                                     // Filmstrip thumbnails sliced to clip's exact source range
                                     if (filmstrip.isNotEmpty()) {
@@ -915,7 +1174,7 @@ fun VideoEditorScreen(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
-                                            .padding(start = if (isSel) 16.dp else 4.dp, top = 3.dp)
+                                            .padding(start = if (isSel) 18.dp else 4.dp, top = 3.dp)
                                             .clip(RoundedCornerShape(4.dp))
                                             .background(Color(0xBB000000))
                                             .padding(horizontal = 4.dp, vertical = 1.dp)
@@ -924,21 +1183,36 @@ fun VideoEditorScreen(
                                             text = "C${idx + 1} ${String.format(Locale.US, "%.1fs", clip.effectiveDurationMs / 1000f)}$speedTag$muteTag",
                                             color = Color.White,
                                             fontSize = 8.5.sp,
-                                            fontFamily = PrismFonts.Mono
+                                            fontFamily = PrismFonts.Mono,
+                                            maxLines = 1
                                         )
                                     }
 
-                                    // Stable Left & Right trim handles on selected clip
+                                    // Wide, effortless Left & Right trim handles with LIVE frame scrub!
                                     if (isSel) {
+                                        // LEFT TRIM HANDLE
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.CenterStart)
-                                                .width(14.dp)
+                                                .width(22.dp)
                                                 .fillMaxHeight()
-                                                .background(Color.White)
                                                 .pointerInput(clip.id) {
                                                     detectHorizontalDragGestures(
-                                                        onDragStart = { pushUndo() },
+                                                        onDragStart = {
+                                                            pausePlayback()
+                                                            isTrimmingClip = true
+                                                            pushUndo()
+                                                        },
+                                                        onDragEnd = {
+                                                            isTrimmingClip = false
+                                                            val curList = latestClips
+                                                            val cIdx = curList.indexOfFirst { it.id == clip.id }
+                                                            if (cIdx >= 0) {
+                                                                val outStart = clipStartOutMs(cIdx, curList)
+                                                                seekToOutput(outStart, syncScroll = true, throttle = false, segsOverride = curList)
+                                                            }
+                                                        },
+                                                        onDragCancel = { isTrimmingClip = false },
                                                         onHorizontalDrag = { change, dragAmount ->
                                                             change.consume()
                                                             val curList = latestClips
@@ -951,31 +1225,60 @@ fun VideoEditorScreen(
                                                                     val updated = curList.toMutableList()
                                                                     updated[cIdx] = cur.copy(startMs = nextStart)
                                                                     clips = updated
+                                                                    val outStart = clipStartOutMs(cIdx, updated)
+                                                                    playheadOutMs = outStart
+                                                                    val now = System.currentTimeMillis()
+                                                                    if (now - lastSeekWallMs >= 45L) {
+                                                                        lastSeekWallMs = now
+                                                                        try { exoPlayer.seekTo(nextStart) } catch (_: Throwable) {}
+                                                                    }
                                                                 }
                                                             }
                                                         }
                                                     )
                                                 },
-                                            contentAlignment = Alignment.Center
+                                            contentAlignment = Alignment.CenterStart
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .width(2.5.dp)
-                                                    .height(20.dp)
-                                                    .clip(RoundedCornerShape(2.dp))
-                                                    .background(Color(0xFF141414))
-                                            )
+                                                    .width(14.dp)
+                                                    .fillMaxHeight()
+                                                    .background(Color.White),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(2.5.dp)
+                                                        .height(22.dp)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(Color(0xFF141414))
+                                                )
+                                            }
                                         }
 
+                                        // RIGHT TRIM HANDLE
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.CenterEnd)
-                                                .width(14.dp)
+                                                .width(22.dp)
                                                 .fillMaxHeight()
-                                                .background(Color.White)
                                                 .pointerInput(clip.id) {
                                                     detectHorizontalDragGestures(
-                                                        onDragStart = { pushUndo() },
+                                                        onDragStart = {
+                                                            pausePlayback()
+                                                            isTrimmingClip = true
+                                                            pushUndo()
+                                                        },
+                                                        onDragEnd = {
+                                                            isTrimmingClip = false
+                                                            val curList = latestClips
+                                                            val cIdx = curList.indexOfFirst { it.id == clip.id }
+                                                            if (cIdx >= 0) {
+                                                                val outEnd = clipStartOutMs(cIdx, curList) + curList[cIdx].effectiveDurationMs
+                                                                seekToOutput(outEnd, syncScroll = true, throttle = false, segsOverride = curList)
+                                                            }
+                                                        },
+                                                        onDragCancel = { isTrimmingClip = false },
                                                         onHorizontalDrag = { change, dragAmount ->
                                                             change.consume()
                                                             val curList = latestClips
@@ -988,41 +1291,56 @@ fun VideoEditorScreen(
                                                                     val updated = curList.toMutableList()
                                                                     updated[cIdx] = cur.copy(endMs = nextEnd)
                                                                     clips = updated
+                                                                    val outEnd = clipStartOutMs(cIdx, updated) + updated[cIdx].effectiveDurationMs
+                                                                    playheadOutMs = outEnd
+                                                                    val now = System.currentTimeMillis()
+                                                                    if (now - lastSeekWallMs >= 45L) {
+                                                                        lastSeekWallMs = now
+                                                                        try { exoPlayer.seekTo(nextEnd) } catch (_: Throwable) {}
+                                                                    }
                                                                 }
                                                             }
                                                         }
                                                     )
                                                 },
-                                            contentAlignment = Alignment.Center
+                                            contentAlignment = Alignment.CenterEnd
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .width(2.5.dp)
-                                                    .height(20.dp)
-                                                    .clip(RoundedCornerShape(2.dp))
-                                                    .background(Color(0xFF141414))
-                                            )
+                                                    .width(14.dp)
+                                                    .fillMaxHeight()
+                                                    .background(Color.White),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(2.5.dp)
+                                                        .height(22.dp)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(Color(0xFF141414))
+                                                )
+                                            }
                                         }
                                     }
-                                }
 
-                                // CapCut-style cut junction marker between split clips
-                                if (idx < clips.lastIndex) {
-                                    Box(
-                                        modifier = Modifier
-                                            .padding(horizontal = 2.dp)
-                                            .size(16.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(Color(0xFF282824))
-                                            .border(1.dp, Color(0xFF55554E), RoundedCornerShape(4.dp)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Add,
-                                            contentDescription = "Cut",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(11.dp)
-                                        )
+                                    // Zero-width cut seam indicator overlaid at right edge between split clips
+                                    if (idx < clips.lastIndex && !isSel) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.CenterEnd)
+                                                .size(14.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(Color(0xCC242420))
+                                                .border(1.dp, Color(0xFF66665E), RoundedCornerShape(3.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Add,
+                                                contentDescription = "Cut",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(10.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1033,7 +1351,7 @@ fun VideoEditorScreen(
                 }
             }
 
-            // STATIONARY CENTER PLAYHEAD LINE (True CapCut / VN behavior!)
+            // STATIONARY CENTER PLAYHEAD LINE (True CapCut / VN behavior)
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1061,7 +1379,7 @@ fun VideoEditorScreen(
         ) {
             when (activeTab) {
                 0 -> {
-                    // EDIT: Split, Delete, Duplicate, Move L/R, Rotate, Flip, Mute Clip
+                    // EDIT: Split, Delete, Crop, Duplicate, Move L/R, Rotate, Flip, Mute
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1074,6 +1392,15 @@ fun VideoEditorScreen(
                             "Delete",
                             if (clips.size > 1) Color(0xFFEF4444) else Color(0xFF555550)
                         ) { deleteSelectedClip() }
+                        NleTile(
+                            Icons.Filled.Crop,
+                            "Crop",
+                            if (hasCustomCrop || isCropMode) PrismTokens.Accent else PrismTokens.TextPrimary
+                        ) {
+                            pausePlayback()
+                            activeTab = 2
+                            isCropMode = true
+                        }
                         NleTile(Icons.Filled.ContentCopy, "Duplicate", PrismTokens.TextPrimary) { duplicateSelectedClip() }
                         NleTile(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Move L", PrismTokens.TextPrimary) { moveSelectedClip(-1) }
                         NleTile(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Move R", PrismTokens.TextPrimary) { moveSelectedClip(1) }
@@ -1114,16 +1441,36 @@ fun VideoEditorScreen(
                 }
 
                 2 -> {
-                    // CANVAS: Aspect Ratio + Zoom/Crop
+                    // CROP & CANVAS: Interactive 4-Corner Crop Box + Aspect Ratio + Video Zoom
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AspectPreset.entries.forEach { preset ->
-                                ChoiceChip(preset.label, aspectPreset == preset, Modifier.weight(1f)) {
+                            ChoiceChip(
+                                label = if (isCropMode) "Done Crop" else "Crop Frame",
+                                selected = isCropMode || hasCustomCrop,
+                                modifier = Modifier.weight(1.2f)
+                            ) {
+                                pausePlayback()
+                                isCropMode = !isCropMode
+                            }
+                            if (hasCustomCrop) {
+                                ChoiceChip(
+                                    label = "Reset Crop",
+                                    selected = false,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    pushUndo()
+                                    cropLeft = 0f; cropTop = 0f; cropRight = 1f; cropBottom = 1f
+                                }
+                            }
+                            AspectPreset.entries.take(4).forEach { preset ->
+                                ChoiceChip(preset.label, aspectPreset == preset, Modifier.weight(0.85f)) {
                                     pushUndo()
                                     aspectPreset = preset
+                                    isCropMode = false
                                 }
                             }
                         }
@@ -1151,7 +1498,7 @@ fun VideoEditorScreen(
                 }
 
                 3 -> {
-                    // TEXT OVERLAY (Burned into exported MP4 via Media3 OverlayEffect!)
+                    // TEXT OVERLAY (Burned into exported MP4 via Media3 OverlayEffect)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1206,7 +1553,7 @@ fun VideoEditorScreen(
                 }
 
                 4 -> {
-                    // FILTERS + MOTION BLUR SWITCH (for any normal video in editor)
+                    // FILTERS + OPTICAL-FLOW MOTION BLUR (CapCut / Alight Motion style)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier
@@ -1234,7 +1581,7 @@ fun VideoEditorScreen(
                                 motionBlurEnabled = !motionBlurEnabled
                             }
                             if (motionBlurEnabled) {
-                                listOf("35%" to 0.35f, "50%" to 0.50f, "72%" to 0.72f).forEach { (lbl, v) ->
+                                listOf("35%" to 0.35f, "65%" to 0.65f, "90%" to 0.90f, "100%" to 1.0f).forEach { (lbl, v) ->
                                     ChoiceChip(lbl, abs(motionBlurStrength - v) < 0.05f, Modifier.weight(1f)) {
                                         pushUndo()
                                         motionBlurStrength = v
@@ -1242,7 +1589,7 @@ fun VideoEditorScreen(
                                 }
                             } else {
                                 Text(
-                                    text = "Applies GPU shutter blur on Export",
+                                    text = "Optical-flow directional blur on Export",
                                     color = PrismTokens.TextSecondary,
                                     fontSize = 10.5.sp
                                 )
@@ -1294,7 +1641,7 @@ fun VideoEditorScreen(
         }
 
         // 6. BOTTOM 6-TAB NAVIGATION BAR
-        val tabs = listOf("Edit", "Speed", "Canvas", "Text", "Filters", "Adjust")
+        val tabs = listOf("Edit", "Speed", "Crop", "Text", "Filters", "Adjust")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1314,7 +1661,10 @@ fun VideoEditorScreen(
                             color = if (sel) PrismTokens.Accent else Color(0xFF242420),
                             shape = RoundedCornerShape(8.dp)
                         )
-                        .clickable { activeTab = idx }
+                        .clickable {
+                            activeTab = idx
+                            if (idx != 2) isCropMode = false
+                        }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1328,6 +1678,38 @@ fun VideoEditorScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CropCornerHandle(
+    offsetX: Int,
+    offsetY: Int,
+    onDragStart: () -> Unit,
+    onDrag: (Float, Float) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(offsetX, offsetY) }
+            .size(30.dp)
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { onDragStart() },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        onDrag(dragAmount.x, dragAmount.y)
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(14.dp)
+                .clip(CircleShape)
+                .background(Color.White)
+                .border(2.dp, PrismTokens.Accent, CircleShape)
+        )
     }
 }
 
@@ -1367,7 +1749,7 @@ private fun ChoiceChip(
             .background(if (selected) Color(0x33FF521B) else Color(0xFF20201C))
             .border(1.dp, if (selected) PrismTokens.Accent else Color(0xFF32322D), RoundedCornerShape(8.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
