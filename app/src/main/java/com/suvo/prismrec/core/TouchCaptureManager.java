@@ -67,23 +67,21 @@ public final class TouchCaptureManager {
         if (context == null) return false;
         try {
             InputManager im = (InputManager) context.getApplicationContext().getSystemService(Context.INPUT_SERVICE);
-            return hasPhysicalMouse(im);
+            return hasExternalMouse(im);
         } catch (Throwable ignored) {
             return false;
         }
     }
 
-    private static boolean hasPhysicalMouse(InputManager im) {
+    private static boolean hasExternalMouse(InputManager im) {
         if (im == null) return false;
         int[] ids = im.getInputDeviceIds();
         if (ids == null) return false;
         for (int id : ids) {
             InputDevice dev = im.getInputDevice(id);
-            if (dev == null || dev.isVirtual()) continue;
+            if (dev == null || dev.isVirtual() || !dev.isExternal()) continue;
             int src = dev.getSources();
-            if ((src & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
-                || (src & InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
-                || (src & InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD) {
+            if ((src & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
                 return true;
             }
         }
@@ -100,27 +98,27 @@ public final class TouchCaptureManager {
         this.screenWidthPx = Math.max(480, screenW);
         this.screenHeightPx = Math.max(480, screenH);
 
+        hardwareMouseConnected = false;
+        callback.onHardwareMouseChanged(false);
         if (context != null) {
             try {
                 inputManager = (InputManager) context.getApplicationContext().getSystemService(Context.INPUT_SERVICE);
                 if (inputManager != null) {
-                    boolean detected = hasPhysicalMouse(inputManager);
-                    hardwareMouseConnected = detected;
-                    callback.onHardwareMouseChanged(detected);
                     inputDeviceListener = new InputManager.InputDeviceListener() {
                         @Override
                         public void onInputDeviceAdded(int deviceId) {
-                            refreshHardwareMouseState();
                         }
 
                         @Override
                         public void onInputDeviceRemoved(int deviceId) {
-                            refreshHardwareMouseState();
+                            if (hardwareMouseConnected && !hasExternalMouse(inputManager)) {
+                                hardwareMouseConnected = false;
+                                callback.onHardwareMouseChanged(false);
+                            }
                         }
 
                         @Override
                         public void onInputDeviceChanged(int deviceId) {
-                            refreshHardwareMouseState();
                         }
                     };
                     inputManager.registerInputDeviceListener(inputDeviceListener, new Handler(Looper.getMainLooper()));
@@ -186,7 +184,7 @@ public final class TouchCaptureManager {
     }
 
     private void refreshHardwareMouseState() {
-        boolean detected = hasPhysicalMouse(inputManager);
+        boolean detected = hasExternalMouse(inputManager);
         if (detected != hardwareMouseConnected) {
             hardwareMouseConnected = detected;
             callback.onHardwareMouseChanged(detected);
@@ -376,6 +374,10 @@ public final class TouchCaptureManager {
                                     justUp = false;
                                     dirtyPos = false;
                                 } else if (!multiTouchSuppressed && !touchActive) {
+                                    if (hardwareMouseConnected) {
+                                        hardwareMouseConnected = false;
+                                        callback.onHardwareMouseChanged(false);
+                                    }
                                     touchActive = true;
                                     justDown = true;
                                 }
@@ -383,6 +385,10 @@ public final class TouchCaptureManager {
                         } else if (line.contains("BTN_TOUCH")) {
                             if (line.contains("DOWN")) {
                                 if (!multiTouchSuppressed && !touchActive) {
+                                    if (hardwareMouseConnected) {
+                                        hardwareMouseConnected = false;
+                                        callback.onHardwareMouseChanged(false);
+                                    }
                                     touchActive = true;
                                     justDown = true;
                                 }

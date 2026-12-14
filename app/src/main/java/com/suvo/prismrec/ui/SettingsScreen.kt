@@ -233,19 +233,13 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.height(10.dp))
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             PrismOptionChip(
-                                                label = "Standard",
-                                                selected = config.pillVisibilityMode == RecorderConfig.PILL_MODE_STANDARD,
+                                                label = "Standard Pill",
+                                                selected = config.pillVisibilityMode != RecorderConfig.PILL_MODE_STEALTH,
                                                 onClick = { onConfigChange(config.copy().apply { pillVisibilityMode = RecorderConfig.PILL_MODE_STANDARD }) },
                                                 modifier = Modifier.weight(1f)
                                             )
                                             PrismOptionChip(
-                                                label = "Hide in Video",
-                                                selected = config.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE,
-                                                onClick = { onConfigChange(config.copy().apply { pillVisibilityMode = RecorderConfig.PILL_MODE_GHOST_ERASE }) },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            PrismOptionChip(
-                                                label = "Stealth",
+                                                label = "Stealth (Clean Video)",
                                                 selected = config.pillVisibilityMode == RecorderConfig.PILL_MODE_STEALTH,
                                                 onClick = { onConfigChange(config.copy().apply { pillVisibilityMode = RecorderConfig.PILL_MODE_STEALTH }) },
                                                 modifier = Modifier.weight(1f)
@@ -253,12 +247,10 @@ fun SettingsScreen(
                                         }
                                         Spacer(modifier = Modifier.height(8.dp))
                                         val modeHint = when (config.pillVisibilityMode) {
-                                            RecorderConfig.PILL_MODE_GHOST_ERASE ->
-                                                "Uses SurfaceFlinger setSkipScreenshot layer exclusion (best with Shizuku) so the pill stays crisp on your display while hidden from the recorded video—no black box."
                                             RecorderConfig.PILL_MODE_STEALTH ->
-                                                "No floating bubble on screen at all—recording is 100% clean. Control Pause & Stop from the Notification bar."
+                                                "100% clean recording—no floating bubble on screen or in video. Control Pause, Draw & Stop from the Notification bar. (Android blocks non-root apps from hiding visible overlays from MediaProjection.)"
                                             else ->
-                                                "Visible on screen and in recording. Anchors smoothly to whichever side you park it on."
+                                                "Translucent floating bubble anchored to your chosen edge. Note: visible on screen and in recording on unrooted Android."
                                         }
                                         Text(
                                             text = modeHint,
