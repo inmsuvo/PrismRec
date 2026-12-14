@@ -12,4 +12,3 @@ Personal 1080p @ 60fps Android screen recorder built with **Java + C++ (NDK / Op
 
 ## Build on GitHub Actions
 Push this repository to GitHub (`main` or `master`) or run **Actions → Build PrismRec APK → Run workflow**. Both `PrismRec-debug-apk` and `PrismRec-release-apk` will be uploaded as workflow artifacts.
-# PrismRec

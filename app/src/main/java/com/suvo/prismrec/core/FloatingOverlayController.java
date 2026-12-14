@@ -281,7 +281,7 @@ public final class FloatingOverlayController {
         bar.setPadding(dp(8), dp(6), dp(8), dp(6));
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#B8161614"));
+        bg.setColor(Color.parseColor("#9E141412"));
         bg.setCornerRadius(dp(26));
         bg.setStroke(dp(1), Color.parseColor("#4DFFFFFF"));
         bar.setBackground(bg);
@@ -750,14 +750,86 @@ public final class FloatingOverlayController {
         }
     }
 
+    private final class DraggableDockLayout extends LinearLayout {
+        private final int touchSlop;
+        private float downRawX, downRawY;
+        private float startTx, startTy;
+        private boolean dragging;
+
+        DraggableDockLayout(Context ctx) {
+            super(ctx);
+            this.touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downRawX = e.getRawX();
+                    downRawY = e.getRawY();
+                    startTx = getTranslationX();
+                    startTy = getTranslationY();
+                    dragging = false;
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    float dx = e.getRawX() - downRawX;
+                    float dy = e.getRawY() - downRawY;
+                    if (Math.hypot(dx, dy) > touchSlop) {
+                        dragging = true;
+                        return true;
+                    }
+                    return false;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    return false;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downRawX = e.getRawX();
+                    downRawY = e.getRawY();
+                    startTx = getTranslationX();
+                    startTy = getTranslationY();
+                    dragging = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    float dx = e.getRawX() - downRawX;
+                    float dy = e.getRawY() - downRawY;
+                    if (!dragging && Math.hypot(dx, dy) > touchSlop) {
+                        dragging = true;
+                    }
+                    if (dragging) {
+                        DisplayMetrics dm = getRealMetrics();
+                        float halfMaxX = Math.max(0f, (dm.widthPixels - getWidth()) * 0.5f - dp(6));
+                        float maxY = Math.max(0f, dm.heightPixels - getHeight() - dp(56));
+                        float nextTx = Math.max(-halfMaxX, Math.min(halfMaxX, startTx + dx));
+                        float nextTy = Math.max(-dp(28), Math.min(maxY, startTy + dy));
+                        setTranslationX(nextTx);
+                        setTranslationY(nextTy);
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    return true;
+            }
+            return super.onTouchEvent(e);
+        }
+    }
+
     private LinearLayout buildTwoRowDrawDock() {
-        LinearLayout dock = new LinearLayout(context);
+        LinearLayout dock = new DraggableDockLayout(context);
         dock.setOrientation(LinearLayout.VERTICAL);
         dock.setGravity(Gravity.CENTER_HORIZONTAL);
         dock.setPadding(dp(10), dp(8), dp(10), dp(8));
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#B8161614"));
+        bg.setColor(Color.parseColor("#9E141412"));
         bg.setCornerRadius(dp(20));
         bg.setStroke(dp(1), Color.parseColor("#4DFFFFFF"));
         dock.setBackground(bg);
@@ -778,7 +850,6 @@ public final class FloatingOverlayController {
         dock.addView(dragGripRow);
 
         attachDrawDockDrag(dragGripRow, dock);
-        attachDrawDockDrag(dock, dock);
 
         LinearLayout row1 = new LinearLayout(context);
         row1.setOrientation(LinearLayout.HORIZONTAL);

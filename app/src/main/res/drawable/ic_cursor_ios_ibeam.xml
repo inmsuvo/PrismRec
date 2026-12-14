@@ -4,46 +4,29 @@
     android:height="20dp"
     android:viewportWidth="26.0"
     android:viewportHeight="26.0">
-
-    <!-- soft drop shadow -->
     <group
-        android:translateX="0.6"
-        android:translateY="1.0">
+        android:translateX="0.5"
+        android:translateY="0.9">
         <path
             android:fillColor="#00000000"
-            android:strokeColor="#30000000"
-            android:strokeWidth="3.2"
+            android:strokeColor="#28000000"
+            android:strokeWidth="3.0"
             android:strokeLineCap="round"
             android:strokeLineJoin="round"
-            android:pathData="M9,4.5 L17,4.5 M13,4.5 L13,21.5 M9,21.5 L17,21.5" />
+            android:pathData="M9.5,5 L16.5,5 M13,5 L13,21 M9.5,21 L16.5,21" />
     </group>
-
-    <!-- subtle outer vermilion glow -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#FF521B"
-        android:strokeAlpha="0.22"
-        android:strokeWidth="5.0"
+        android:strokeColor="#1C1C1E"
+        android:strokeWidth="2.8"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M9,4.5 L17,4.5 M13,4.5 L13,21.5 M9,21.5 L17,21.5" />
-
-    <!-- dark contrast outline so I-beam stays readable on white pages -->
+        android:pathData="M9.5,5 L16.5,5 M13,5 L13,21 M9.5,21 L16.5,21" />
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#141413"
-        android:strokeWidth="3.0"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.4"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M9,4.5 L17,4.5 M13,4.5 L13,21.5 M9,21.5 L17,21.5" />
-
-    <!-- crisp warm ivory core -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#F4F2EC"
-        android:strokeWidth="1.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M9,4.5 L17,4.5 M13,4.5 L13,21.5 M9,21.5 L17,21.5" />
-
+        android:pathData="M9.5,5 L16.5,5 M13,5 L13,21 M9.5,21 L16.5,21" />
 </vector>

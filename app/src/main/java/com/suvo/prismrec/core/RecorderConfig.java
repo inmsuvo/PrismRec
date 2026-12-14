@@ -46,7 +46,7 @@ public final class RecorderConfig {
 
     public boolean cursorEnabled = true;
     public int cursorStyle = CURSOR_MAC_ARROW;
-    public float cursorSizePx = 46.0f;
+    public float cursorSizePx = 30.0f;
     public float cursorSpringSpeed = 16.0f;
     public boolean cursorClickRipple = true;
     public boolean cursorSwipeTrail = true;

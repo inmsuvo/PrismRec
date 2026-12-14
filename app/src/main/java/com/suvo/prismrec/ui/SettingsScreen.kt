@@ -460,7 +460,7 @@ fun SettingsScreen(
                                             title = "Cursor Size",
                                             valueLabel = "${config.cursorSizePx.roundToInt()} px",
                                             value = config.cursorSizePx,
-                                            range = 26f..78f,
+                                            range = 18f..56f,
                                             onValueChange = { onConfigChange(config.copy().apply { cursorSizePx = it }) }
                                         )
                                         PrismSliderRow(

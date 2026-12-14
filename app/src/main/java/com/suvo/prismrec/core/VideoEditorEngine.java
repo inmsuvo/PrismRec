@@ -69,6 +69,7 @@ public final class VideoEditorEngine {
         public float micGain = 1.0f;
         public long micTrimStartMs = 0L;
         public long micTrimEndMs = 0L;
+        public List<long[]> customSegmentsMs = null;
     }
 
     public interface ExportCallback {
@@ -226,12 +227,25 @@ public final class VideoEditorEngine {
                 long endMs = Math.max(startMs + 300L, spec.videoTrimEndMs > 0 ? spec.videoTrimEndMs : meta.durationMs);
 
                 List<long[]> keptSegmentsMs = new ArrayList<>();
-                if (spec.middleCutEnabled && spec.cutStartMs > startMs + 150L && spec.cutEndMs < endMs - 150L
-                    && spec.cutEndMs > spec.cutStartMs + 200L) {
-                    keptSegmentsMs.add(new long[]{startMs, spec.cutStartMs});
-                    keptSegmentsMs.add(new long[]{spec.cutEndMs, endMs});
-                } else {
-                    keptSegmentsMs.add(new long[]{startMs, endMs});
+                if (spec.customSegmentsMs != null && !spec.customSegmentsMs.isEmpty()) {
+                    for (long[] seg : spec.customSegmentsMs) {
+                        if (seg != null && seg.length >= 2) {
+                            long s = Math.max(0L, seg[0]);
+                            long e = Math.min(meta.durationMs, seg[1]);
+                            if (e > s + 120L) {
+                                keptSegmentsMs.add(new long[]{s, e});
+                            }
+                        }
+                    }
+                }
+                if (keptSegmentsMs.isEmpty()) {
+                    if (spec.middleCutEnabled && spec.cutStartMs > startMs + 150L && spec.cutEndMs < endMs - 150L
+                        && spec.cutEndMs > spec.cutStartMs + 200L) {
+                        keptSegmentsMs.add(new long[]{startMs, spec.cutStartMs});
+                        keptSegmentsMs.add(new long[]{spec.cutEndMs, endMs});
+                    } else {
+                        keptSegmentsMs.add(new long[]{startMs, endMs});
+                    }
                 }
 
                 String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());

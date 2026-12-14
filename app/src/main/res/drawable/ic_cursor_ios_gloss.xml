@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="26dp"
-    android:height="26dp"
+    android:width="20dp"
+    android:height="20dp"
     android:viewportWidth="26.0"
     android:viewportHeight="26.0">
 
+    <!-- iOS-style soft drop shadow -->
     <group
         android:translateX="0.6"
         android:translateY="1.2">
@@ -17,32 +18,26 @@
             android:pathData="M4.037,4.688a0.495,0.495 0,0 1,0.651 -0.651l16,6.5a0.5,0.5 0,0 1,-0.063 0.947l-6.124,1.58a2,2 0,0 0,-1.438 1.435l-1.579,6.126a0.5,0.5 0,0 1,-0.947 0.063z" />
     </group>
 
+    <!-- subtle soft outer halo -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#FF521B"
-        android:strokeAlpha="0.14"
-        android:strokeWidth="6.5"
+        android:strokeColor="#000000"
+        android:strokeAlpha="0.10"
+        android:strokeWidth="3.6"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:pathData="M4.037,4.688a0.495,0.495 0,0 1,0.651 -0.651l16,6.5a0.5,0.5 0,0 1,-0.063 0.947l-6.124,1.58a2,2 0,0 0,-1.438 1.435l-1.579,6.126a0.5,0.5 0,0 1,-0.947 0.063z" />
 
+    <!-- main cursor body: crisp white fill + dark charcoal outline -->
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#F4F2EC"
-        android:strokeAlpha="0.30"
-        android:strokeWidth="3.2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M4.037,4.688a0.495,0.495 0,0 1,0.651 -0.651l16,6.5a0.5,0.5 0,0 1,-0.063 0.947l-6.124,1.58a2,2 0,0 0,-1.438 1.435l-1.579,6.126a0.5,0.5 0,0 1,-0.947 0.063z" />
-
-    <path
-        android:fillColor="#F4F2EC"
-        android:strokeColor="#FF521B"
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#1C1C1E"
         android:strokeWidth="1.25"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:pathData="M4.037,4.688a0.495,0.495 0,0 1,0.651 -0.651l16,6.5a0.5,0.5 0,0 1,-0.063 0.947l-6.124,1.58a2,2 0,0 0,-1.438 1.435l-1.579,6.126a0.5,0.5 0,0 1,-0.947 0.063z" />
 
+    <!-- glossy iOS highlight -->
     <path
         android:pathData="M4.037,4.688a0.495,0.495 0,0 1,0.651 -0.651l16,6.5a0.5,0.5 0,0 1,-0.063 0.947l-6.124,1.58a2,2 0,0 0,-1.438 1.435l-1.579,6.126a0.5,0.5 0,0 1,-0.947 0.063z">
         <aapt:attr name="android:fillColor">
@@ -58,5 +53,4 @@
             </gradient>
         </aapt:attr>
     </path>
-
 </vector>

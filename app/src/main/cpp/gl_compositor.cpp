@@ -237,10 +237,11 @@ void main() {
         if (i >= uTrailCount) break;
         vec2 tp = uTrail[i].xy * uResolution;
         float age = uTrail[i].z;
-        float rad = max(3.0, uCursorSize * 0.22 * (1.0 - age));
+        float rad = max(2.2, uCursorSize * 0.16 * (1.0 - age));
         float d = length(px - tp) - rad;
-        float a = (1.0 - smoothstep(-1.2, 1.2, d)) * (1.0 - age) * 0.38;
-        outCol.rgb = mix(outCol.rgb, uAccent, a);
+        float a = (1.0 - smoothstep(-1.2, 1.2, d)) * (1.0 - age) * 0.24;
+        vec3 trailCol = (uCursorStyle == 0) ? vec3(0.95, 0.96, 0.98) : uAccent;
+        outCol.rgb = mix(outCol.rgb, trailCol, a);
         outCol.a = max(outCol.a, a);
     }
 
@@ -269,9 +270,10 @@ void main() {
         float sparkDist = length(vec2(along, diagPerp)) - mix(1.7, 0.7, prog);
         float sparkMask = (1.0 - smoothstep(-0.8, 1.0, sparkDist)) * fade * 0.68;
 
-        vec3 glowCol = mix(uAccent, vec3(0.96, 0.95, 0.92), 0.38);
-        vec3 crispCol = mix(uAccent, vec3(1.0, 0.98, 0.95), 0.50);
-        float burstA = clamp(glow + ringMask + sparkMask, 0.0, 1.0);
+        vec3 baseTint = (uCursorStyle == 0) ? vec3(0.94, 0.96, 1.0) : uAccent;
+        vec3 glowCol = mix(baseTint, vec3(1.0, 1.0, 1.0), 0.45);
+        vec3 crispCol = mix(baseTint, vec3(1.0, 1.0, 1.0), 0.72);
+        float burstA = clamp(glow * 0.75 + ringMask * 0.85 + sparkMask * 0.85, 0.0, 1.0);
         vec3 burstRgb = mix(glowCol, crispCol, clamp(ringMask + sparkMask, 0.0, 1.0));
         outCol.rgb = mix(outCol.rgb, burstRgb, burstA);
         outCol.a = max(outCol.a, burstA);
@@ -290,13 +292,13 @@ void main() {
     if (uCursorStyle == 0 && uHasCursorTex == 1) {
         vec2 sampleP = (uCursorShape == 1) ? rel : p;
         vec2 hotspot = vec2(4.037 / 26.0, 4.037 / 26.0);
-        float texScale = 1.42;
+        float texScale = 1.00;
         if (uCursorShape == 1) {
             hotspot = vec2(0.5, 0.5);
-            texScale = 1.24;
+            texScale = 0.92;
         } else if (uCursorShape == 2) {
             hotspot = vec2(10.5 / 26.0, 3.5 / 26.0);
-            texScale = 1.38;
+            texScale = 0.98;
         }
         vec2 texUv = (sampleP / texScale) + hotspot;
         if (texUv.x >= 0.0 && texUv.x <= 1.0 && texUv.y >= 0.0 && texUv.y <= 1.0) {

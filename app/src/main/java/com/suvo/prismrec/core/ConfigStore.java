@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 public final class ConfigStore {
-    private static final String PREFS = "prismrec_config_v3";
+    private static final String PREFS = "prismrec_config_v5";
 
     private final SharedPreferences prefs;
 
