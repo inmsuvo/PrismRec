@@ -64,10 +64,18 @@ public final class NativeEngine {
         if (handle != 0) nativeOnPointerHover(handle, nx, ny);
     }
 
-    public void setCursorBitmap(byte[] rgba, int width, int height) {
+    public static final int CURSOR_SHAPE_ARROW = 0;
+    public static final int CURSOR_SHAPE_IBEAM = 1;
+    public static final int CURSOR_SHAPE_HAND = 2;
+
+    public void setCursorBitmap(int shapeSlot, byte[] rgba, int width, int height) {
         if (handle != 0 && rgba != null && width > 0 && height > 0) {
-            nativeSetCursorBitmap(handle, rgba, width, height);
+            nativeSetCursorBitmap(handle, shapeSlot, rgba, width, height);
         }
+    }
+
+    public void setCursorShape(int shape) {
+        if (handle != 0) nativeSetCursorShape(handle, shape);
     }
 
     public void onTouchDown(float nx, float ny) {
@@ -149,7 +157,8 @@ public final class NativeEngine {
     private static native void nativeSetCursorSuppressed(long handle, boolean suppressed);
     private static native void nativeSetHardwareMouseActive(long handle, boolean active);
     private static native void nativeOnPointerHover(long handle, float nx, float ny);
-    private static native void nativeSetCursorBitmap(long handle, byte[] rgba, int width, int height);
+    private static native void nativeSetCursorBitmap(long handle, int shapeSlot, byte[] rgba, int width, int height);
+    private static native void nativeSetCursorShape(long handle, int shape);
     private static native void nativeOnTouchDown(long handle, float nx, float ny);
     private static native void nativeOnTouchMove(long handle, float nx, float ny);
     private static native void nativeOnTouchUp(long handle, float nx, float ny);

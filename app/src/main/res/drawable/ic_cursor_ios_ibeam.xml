@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="26.0"
+    android:viewportHeight="26.0">
+
+    <!-- soft drop shadow -->
+    <group
+        android:translateX="0.6"
+        android:translateY="1.0">
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#30000000"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M9,4.5 L17,4.5 M13,4.5 L13,21.5 M9,21.5 L17,21.5" />
+    </group>
+
+    <!-- subtle outer vermilion glow -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF521B"
+        android:strokeAlpha="0.22"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M9,4.5 L17,4.5 M13,4.5 L13,21.5 M9,21.5 L17,21.5" />
+
+    <!-- dark contrast outline so I-beam stays readable on white pages -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#141413"
+        android:strokeWidth="3.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M9,4.5 L17,4.5 M13,4.5 L13,21.5 M9,21.5 L17,21.5" />
+
+    <!-- crisp warm ivory core -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F4F2EC"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M9,4.5 L17,4.5 M13,4.5 L13,21.5 M9,21.5 L17,21.5" />
+
+</vector>

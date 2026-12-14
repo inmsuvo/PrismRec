@@ -104,6 +104,8 @@ public final class ScreenRecorderEngine {
     private volatile boolean keyboardTouchActive = false;
     private volatile boolean lastCursorSuppressed = false;
     private volatile boolean hardwareMouseConnected = false;
+    private volatile int activeCursorShape = NativeEngine.CURSOR_SHAPE_ARROW;
+    private volatile long cursorShapeUntilMs = 0L;
 
     public ScreenRecorderEngine(Context context, RecorderConfig config, Callback callback) {
         this.context = context.getApplicationContext();
@@ -202,22 +204,36 @@ public final class ScreenRecorderEngine {
         }
     }
 
+    private void setDynamicCursorShape(int shape, long holdMs) {
+        NativeEngine ne = nativeEngine;
+        activeCursorShape = shape;
+        cursorShapeUntilMs = holdMs > 0L ? (System.currentTimeMillis() + holdMs) : 0L;
+        if (ne != null) {
+            ne.setCursorShape(shape);
+        }
+    }
+
     private void updateCursorSuppression() {
         NativeEngine ne = nativeEngine;
         if (ne == null) return;
+        long now = System.currentTimeMillis();
+        if (activeCursorShape != NativeEngine.CURSOR_SHAPE_ARROW
+            && cursorShapeUntilMs > 0L && now >= cursorShapeUntilMs) {
+            activeCursorShape = NativeEngine.CURSOR_SHAPE_ARROW;
+            cursorShapeUntilMs = 0L;
+            ne.setCursorShape(NativeEngine.CURSOR_SHAPE_ARROW);
+        }
         boolean suppress = (config.autoHideCursorMultiTouch && multiTouchActive)
-            || (config.autoHideCursorTyping && (keyboardTouchActive || System.currentTimeMillis() < textSuppressUntilMs));
+            || (config.autoHideCursorTyping && (keyboardTouchActive || now < textSuppressUntilMs));
         if (suppress != lastCursorSuppressed) {
             lastCursorSuppressed = suppress;
             ne.setCursorSuppressed(suppress);
         }
     }
 
-    private void uploadGlossyCursorTexture() {
-        NativeEngine ne = nativeEngine;
-        if (ne == null) return;
+    private void uploadCursorDrawable(NativeEngine ne, int shapeSlot, int resId) {
         try {
-            Drawable d = ContextCompat.getDrawable(context, R.drawable.ic_cursor_ios_gloss);
+            Drawable d = ContextCompat.getDrawable(context, resId);
             if (d == null) return;
             final int size = 192;
             Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
@@ -227,9 +243,17 @@ public final class ScreenRecorderEngine {
             ByteBuffer buf = ByteBuffer.allocate(size * size * 4);
             bmp.copyPixelsToBuffer(buf);
             bmp.recycle();
-            ne.setCursorBitmap(buf.array(), size, size);
+            ne.setCursorBitmap(shapeSlot, buf.array(), size, size);
         } catch (Throwable ignored) {
         }
+    }
+
+    private void uploadGlossyCursorTexture() {
+        NativeEngine ne = nativeEngine;
+        if (ne == null) return;
+        uploadCursorDrawable(ne, NativeEngine.CURSOR_SHAPE_ARROW, R.drawable.ic_cursor_ios_gloss);
+        uploadCursorDrawable(ne, NativeEngine.CURSOR_SHAPE_IBEAM, R.drawable.ic_cursor_ios_ibeam);
+        uploadCursorDrawable(ne, NativeEngine.CURSOR_SHAPE_HAND, R.drawable.ic_cursor_ios_hand);
     }
 
     private void emitStage(String stage) {
@@ -449,10 +473,21 @@ public final class ScreenRecorderEngine {
                     if (!visible) {
                         keyboardTouchActive = false;
                     }
-                    if (textAction && config.autoHideCursorTyping) {
-                        textSuppressUntilMs = System.currentTimeMillis() + 900L;
+                    if (textAction) {
+                        setDynamicCursorShape(NativeEngine.CURSOR_SHAPE_IBEAM, 2200L);
                     }
                     updateCursorSuppression();
+                }
+
+                @Override
+                public void onCursorShapeHint(int shape) {
+                    if (shape == NativeEngine.CURSOR_SHAPE_IBEAM) {
+                        setDynamicCursorShape(NativeEngine.CURSOR_SHAPE_IBEAM, 2200L);
+                    } else if (shape == NativeEngine.CURSOR_SHAPE_HAND) {
+                        setDynamicCursorShape(NativeEngine.CURSOR_SHAPE_HAND, 850L);
+                    } else {
+                        setDynamicCursorShape(NativeEngine.CURSOR_SHAPE_ARROW, 0L);
+                    }
                 }
             });
             touchCapture.start(context, config.touchCaptureMode, config.autoBlurPasswords, outWidth, outHeight);

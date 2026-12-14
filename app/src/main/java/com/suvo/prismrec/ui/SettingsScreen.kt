@@ -239,7 +239,7 @@ fun SettingsScreen(
                                                 modifier = Modifier.weight(1f)
                                             )
                                             PrismOptionChip(
-                                                label = "Ghost Erase",
+                                                label = "Hide in Video",
                                                 selected = config.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE,
                                                 onClick = { onConfigChange(config.copy().apply { pillVisibilityMode = RecorderConfig.PILL_MODE_GHOST_ERASE }) },
                                                 modifier = Modifier.weight(1f)
@@ -254,7 +254,7 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.height(8.dp))
                                         val modeHint = when (config.pillVisibilityMode) {
                                             RecorderConfig.PILL_MODE_GHOST_ERASE ->
-                                                "Beta: Bubble stays visible to you at 42% alpha, while the C++ OpenGL shader mathematically reverse-blends it out of the recorded video."
+                                                "Uses SurfaceFlinger setSkipScreenshot layer exclusion (best with Shizuku) so the pill stays crisp on your display while hidden from the recorded video—no black box."
                                             RecorderConfig.PILL_MODE_STEALTH ->
                                                 "No floating bubble on screen at all—recording is 100% clean. Control Pause & Stop from the Notification bar."
                                             else ->
@@ -497,8 +497,8 @@ fun SettingsScreen(
                                             onCheckedChange = { onConfigChange(config.copy().apply { cursorShadow = it }) }
                                         )
                                         PrismToggleRow(
-                                            title = "Hide While Typing & Selecting",
-                                            subtitle = "Fade cursor & pause auto-zoom on keyboard or text selection",
+                                            title = "Smart Typing & Text Cursor",
+                                            subtitle = "Morph cursor to I-Beam on text & Hand on buttons; hide only on keyboard keys",
                                             checked = config.autoHideCursorTyping,
                                             onCheckedChange = { onConfigChange(config.copy().apply { autoHideCursorTyping = it }) }
                                         )

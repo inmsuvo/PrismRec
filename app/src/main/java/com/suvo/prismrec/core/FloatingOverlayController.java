@@ -25,7 +25,9 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.SurfaceControl;
 import android.view.ViewConfiguration;
+import android.view.ViewParent;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
@@ -37,6 +39,8 @@ import android.widget.TextView;
 import com.suvo.prismrec.R;
 
 import java.io.File;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -86,6 +90,7 @@ public final class FloatingOverlayController {
     private FrameLayout drawOverlayRoot;
     private LiveDrawCanvasView liveDrawCanvas;
     private boolean drawModeActive = false;
+    private boolean surfaceSkipScreenshotApplied = false;
     private boolean blurBoxMode = false;
     private int activeTool = RecorderConfig.TOOL_PEN;
     private int activeColorArgb = 0xFFFF521B;
@@ -186,8 +191,12 @@ public final class FloatingOverlayController {
         try {
             windowManager.addView(pillContainer, pillParams);
             pillVisible = true;
-            if (cfg.pillVisibilityMode != RecorderConfig.PILL_MODE_GHOST_ERASE) {
-                startPulseAnimation();
+            startPulseAnimation();
+            boolean hideInVideo = (cfg.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE);
+            if (hideInVideo) {
+                applySkipScreenshotWhenReady(pillContainer, true);
+            } else {
+                surfaceSkipScreenshotApplied = false;
             }
             updateGhostShaderMask();
             scheduleAutoDim();
@@ -201,19 +210,14 @@ public final class FloatingOverlayController {
 
     private FrameLayout buildCollapsedBubble(RecorderConfig cfg) {
         FrameLayout root = new FrameLayout(context);
-        boolean ghostMode = cfg.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE;
+        boolean ghostMode = false;
 
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        if (ghostMode) {
-            bg.setColor(Color.argb(115, 255, 82, 27));
-            bg.setStroke(0, Color.TRANSPARENT);
-        } else {
-            bg.setColor(Color.parseColor("#E8161614"));
-            bg.setStroke(dp(1.5f), Color.parseColor("#44FFFFFF"));
-        }
+        bg.setColor(Color.parseColor("#C8161614"));
+        bg.setStroke(dp(1.5f), Color.parseColor("#4DFFFFFF"));
         root.setBackground(bg);
-        root.setElevation(ghostMode ? 0f : dp(6));
+        root.setElevation(dp(6));
 
         if (!ghostMode && cfg.pillIconStyle == RecorderConfig.PILL_ICON_DOT) {
             pulseRingView = new View(context);
@@ -276,9 +280,9 @@ public final class FloatingOverlayController {
         bar.setPadding(dp(8), dp(6), dp(8), dp(6));
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#F2181816"));
+        bg.setColor(Color.parseColor("#B8161614"));
         bg.setCornerRadius(dp(26));
-        bg.setStroke(dp(1), Color.parseColor("#3DFFFFFF"));
+        bg.setStroke(dp(1), Color.parseColor("#4DFFFFFF"));
         bar.setBackground(bg);
         bar.setElevation(dp(8));
 
@@ -557,20 +561,66 @@ public final class FloatingOverlayController {
 
     private void updateGhostShaderMask() {
         NativeEngine eng = actions.getEngine();
-        RecorderConfig cfg = actions.getConfig();
-        if (eng == null || cfg == null) return;
-        if (cfg.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE
-            && pillVisible && !expanded && pillParams != null) {
-            DisplayMetrics dm = getRealMetrics();
-            float w = Math.max(1f, dm.widthPixels);
-            float h = Math.max(1f, dm.heightPixels);
-            float cx = (pillParams.x + bubbleSizePx * 0.5f) / w;
-            float cy = (pillParams.y + bubbleSizePx * 0.5f) / h;
-            float rx = (bubbleSizePx * 0.52f) / w;
-            float ry = (bubbleSizePx * 0.52f) / h;
-            eng.setPillEraseMask(true, cx, cy, rx, ry, 115f / 255f);
-        } else {
-            eng.setPillEraseMask(false, 0.5f, 0.5f, 0.01f, 0.01f, 0.42f);
+        if (eng != null) {
+            eng.setPillEraseMask(false, 0.5f, 0.5f, 0.01f, 0.01f, 0.0f);
+        }
+    }
+
+    private void applySkipScreenshotWhenReady(View rootView, boolean skip) {
+        if (rootView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+        Runnable applyTask = () -> {
+            boolean ok = trySetSkipScreenshot(rootView, skip);
+            if (ok) {
+                surfaceSkipScreenshotApplied = skip;
+            }
+        };
+        rootView.post(applyTask);
+        rootView.postDelayed(applyTask, 120L);
+        rootView.postDelayed(applyTask, 350L);
+    }
+
+    private static boolean trySetSkipScreenshot(View view, boolean skip) {
+        if (view == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
+        try {
+            View root = view.getRootView();
+            if (root == null) return false;
+            ViewParent parent = root.getParent();
+            if (parent == null) return false;
+            SurfaceControl sc = null;
+            try {
+                Method getSc = parent.getClass().getDeclaredMethod("getSurfaceControl");
+                getSc.setAccessible(true);
+                Object obj = getSc.invoke(parent);
+                if (obj instanceof SurfaceControl) {
+                    sc = (SurfaceControl) obj;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (sc == null) {
+                try {
+                    Field f = parent.getClass().getDeclaredField("mSurfaceControl");
+                    f.setAccessible(true);
+                    Object obj = f.get(parent);
+                    if (obj instanceof SurfaceControl) {
+                        sc = (SurfaceControl) obj;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (sc == null || !sc.isValid()) return false;
+            SurfaceControl.Transaction tx = new SurfaceControl.Transaction();
+            try {
+                Method setSkip = SurfaceControl.Transaction.class.getDeclaredMethod(
+                    "setSkipScreenshot", SurfaceControl.class, boolean.class);
+                setSkip.setAccessible(true);
+                setSkip.invoke(tx, sc, skip);
+                tx.apply();
+                return true;
+            } finally {
+                tx.close();
+            }
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -688,6 +738,9 @@ public final class FloatingOverlayController {
         );
         try {
             windowManager.addView(drawOverlayRoot, lp);
+            if (cfg.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE) {
+                applySkipScreenshotWhenReady(drawOverlayRoot, true);
+            }
         } catch (Throwable ignored) {
             drawOverlayRoot = null;
             liveDrawCanvas = null;
@@ -702,11 +755,28 @@ public final class FloatingOverlayController {
         dock.setPadding(dp(10), dp(8), dp(10), dp(8));
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#F2161614"));
+        bg.setColor(Color.parseColor("#B8161614"));
         bg.setCornerRadius(dp(20));
-        bg.setStroke(dp(1), Color.parseColor("#3DFFFFFF"));
+        bg.setStroke(dp(1), Color.parseColor("#4DFFFFFF"));
         dock.setBackground(bg);
         dock.setElevation(dp(8));
+
+        FrameLayout dragGripRow = new FrameLayout(context);
+        LinearLayout.LayoutParams gripRowLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(18));
+        gripRowLp.bottomMargin = dp(4);
+        dragGripRow.setLayoutParams(gripRowLp);
+
+        View gripBar = new View(context);
+        GradientDrawable gripBg = new GradientDrawable();
+        gripBg.setColor(Color.parseColor("#88FFFFFF"));
+        gripBg.setCornerRadius(dp(3));
+        gripBar.setBackground(gripBg);
+        dragGripRow.addView(gripBar, new FrameLayout.LayoutParams(dp(40), dp(4), Gravity.CENTER));
+        dock.addView(dragGripRow);
+
+        attachDrawDockDrag(dragGripRow, dock);
+        attachDrawDockDrag(dock, dock);
 
         LinearLayout row1 = new LinearLayout(context);
         row1.setOrientation(LinearLayout.HORIZONTAL);
@@ -841,6 +911,48 @@ public final class FloatingOverlayController {
         dock.addView(row2);
         dock.addView(doneRow);
         return dock;
+    }
+
+    private void attachDrawDockDrag(View handle, View dock) {
+        final int touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            private float downRawX, downRawY;
+            private float startTx, startTy;
+            private boolean dragging;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawX = e.getRawX();
+                        downRawY = e.getRawY();
+                        startTx = dock.getTranslationX();
+                        startTy = dock.getTranslationY();
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float dx = e.getRawX() - downRawX;
+                        float dy = e.getRawY() - downRawY;
+                        if (!dragging && Math.hypot(dx, dy) > touchSlop) {
+                            dragging = true;
+                        }
+                        if (dragging) {
+                            DisplayMetrics dm = getRealMetrics();
+                            float halfMaxX = Math.max(0f, (dm.widthPixels - dock.getWidth()) * 0.5f - dp(6));
+                            float maxY = Math.max(0f, dm.heightPixels - dock.getHeight() - dp(56));
+                            float nextTx = Math.max(-halfMaxX, Math.min(halfMaxX, startTx + dx));
+                            float nextTy = Math.max(-dp(28), Math.min(maxY, startTy + dy));
+                            dock.setTranslationX(nextTx);
+                            dock.setTranslationY(nextTy);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        return true;
+                }
+                return false;
+            }
+        });
     }
 
     private void updateColorDotDrawable(View dot, int color, boolean selected) {

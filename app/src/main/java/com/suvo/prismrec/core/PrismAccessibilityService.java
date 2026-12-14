@@ -18,6 +18,7 @@ public final class PrismAccessibilityService extends AccessibilityService {
         void onPasswordFieldCleared();
         void onTypingContextChanged(boolean imeVisible, float imeTopNorm, boolean textAction);
         void onPointerHover(float normX, float normY);
+        void onCursorShapeHint(int shape);
     }
 
     private static volatile Listener listener;
@@ -74,8 +75,24 @@ public final class PrismAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo src = event.getSource();
         boolean textAction = (type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
             || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
-            || (type == AccessibilityEvent.TYPE_VIEW_FOCUSED && src != null && src.isEditable()));
+            || (src != null && src.isEditable() && (type == AccessibilityEvent.TYPE_VIEW_FOCUSED
+                || type == AccessibilityEvent.TYPE_VIEW_CLICKED
+                || type == AccessibilityEvent.TYPE_VIEW_HOVER_ENTER)));
         cb.onTypingContextChanged(imeVisible, imeTopNorm, textAction);
+
+        if (textAction) {
+            cb.onCursorShapeHint(NativeEngine.CURSOR_SHAPE_IBEAM);
+        } else if (src != null && (type == AccessibilityEvent.TYPE_VIEW_HOVER_ENTER
+            || type == AccessibilityEvent.TYPE_VIEW_CLICKED
+            || type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED)) {
+            if (src.isEditable()) {
+                cb.onCursorShapeHint(NativeEngine.CURSOR_SHAPE_IBEAM);
+            } else if (src.isClickable()) {
+                cb.onCursorShapeHint(NativeEngine.CURSOR_SHAPE_HAND);
+            } else {
+                cb.onCursorShapeHint(NativeEngine.CURSOR_SHAPE_ARROW);
+            }
+        }
 
         if (src == null) return;
 

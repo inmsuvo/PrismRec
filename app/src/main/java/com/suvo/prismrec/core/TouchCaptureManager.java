@@ -29,6 +29,7 @@ public final class TouchCaptureManager {
         void onMultiTouchChanged(boolean multiTouchActive);
         void onTypingContextChanged(boolean imeVisible, float imeTopNorm, boolean textAction);
         void onHardwareMouseChanged(boolean connected);
+        void onCursorShapeHint(int shape);
     }
 
     private static final Pattern HEX_VAL = Pattern.compile("\\s([0-9a-fA-F]{8})\\s*$");
@@ -133,6 +134,7 @@ public final class TouchCaptureManager {
 
         if (tryShizuku) {
             usingShizuku = true;
+            unlockHiddenApiViaShizuku();
             startShizukuInputReader();
         } else {
             usingShizuku = false;
@@ -175,6 +177,11 @@ public final class TouchCaptureManager {
             public void onTypingContextChanged(boolean imeVisible, float imeTopNorm, boolean textAction) {
                 callback.onTypingContextChanged(imeVisible, imeTopNorm, textAction);
             }
+
+            @Override
+            public void onCursorShapeHint(int shape) {
+                callback.onCursorShapeHint(shape);
+            }
         });
     }
 
@@ -207,6 +214,17 @@ public final class TouchCaptureManager {
             shizukuThread.interrupt();
             shizukuThread = null;
         }
+    }
+
+    private void unlockHiddenApiViaShizuku() {
+        new Thread(() -> {
+            try {
+                Process p = execShizuku(new String[]{"sh", "-c", "settings put global hidden_api_policy 1"});
+                p.waitFor();
+                p.destroy();
+            } catch (Throwable ignored) {
+            }
+        }, "PrismRec-HiddenApi").start();
     }
 
     private Process execShizuku(String[] cmd) throws Exception {

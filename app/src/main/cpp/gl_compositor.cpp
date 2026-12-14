@@ -199,6 +199,7 @@ uniform sampler2D uCursorTex;
 uniform int uHasCursorTex;
 uniform float uCursorAlpha;
 uniform int uHideCursorBody;
+uniform int uCursorShape;
 
 float sdSegment(vec2 p, vec2 a, vec2 b) {
     vec2 pa = p - a;
@@ -287,7 +288,17 @@ void main() {
     vec2 p = rot * rel;
 
     if (uCursorStyle == 0 && uHasCursorTex == 1) {
-        vec2 texUv = (p / 1.42) + vec2(4.037 / 26.0, 4.037 / 26.0);
+        vec2 sampleP = (uCursorShape == 1) ? rel : p;
+        vec2 hotspot = vec2(4.037 / 26.0, 4.037 / 26.0);
+        float texScale = 1.42;
+        if (uCursorShape == 1) {
+            hotspot = vec2(0.5, 0.5);
+            texScale = 1.24;
+        } else if (uCursorShape == 2) {
+            hotspot = vec2(10.5 / 26.0, 3.5 / 26.0);
+            texScale = 1.38;
+        }
+        vec2 texUv = (sampleP / texScale) + hotspot;
         if (texUv.x >= 0.0 && texUv.x <= 1.0 && texUv.y >= 0.0 && texUv.y <= 1.0) {
             vec4 texCol = texture(uCursorTex, texUv);
             float ta = clamp(texCol.a, 0.0, 1.0);
@@ -549,7 +560,9 @@ void GlCompositor::release() {
     if (eglDisplay_ != EGL_NO_DISPLAY) {
         eglMakeCurrent(eglDisplay_, eglSurface_, eglSurface_, eglContext_);
         if (oesTexId_) { glDeleteTextures(1, &oesTexId_); oesTexId_ = 0; }
-        if (cursorTexId_) { glDeleteTextures(1, &cursorTexId_); cursorTexId_ = 0; }
+        for (int i = 0; i < 3; ++i) {
+            if (cursorTexIds_[i]) { glDeleteTextures(1, &cursorTexIds_[i]); cursorTexIds_[i] = 0; }
+        }
         if (quadVbo_) { glDeleteBuffers(1, &quadVbo_); quadVbo_ = 0; }
         if (dynamicVbo_) { glDeleteBuffers(1, &dynamicVbo_); dynamicVbo_ = 0; }
         if (screenProg_) { glDeleteProgram(screenProg_); screenProg_ = 0; }
@@ -616,14 +629,19 @@ void GlCompositor::setCursorSuppressed(bool suppressed) {
     }
 }
 
-void GlCompositor::setCursorBitmap(const uint8_t* rgba, int width, int height) {
-    if (!rgba || width <= 0 || height <= 0) return;
+void GlCompositor::setCursorBitmap(int shapeSlot, const uint8_t* rgba, int width, int height) {
+    if (!rgba || width <= 0 || height <= 0 || shapeSlot < 0 || shapeSlot >= 3) return;
     std::lock_guard<std::mutex> lock(mutex_);
     size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
-    pendingCursorRgba_.assign(rgba, rgba + bytes);
-    pendingCursorW_ = width;
-    pendingCursorH_ = height;
-    cursorTexDirty_ = true;
+    pendingCursorRgba_[shapeSlot].assign(rgba, rgba + bytes);
+    pendingCursorW_[shapeSlot] = width;
+    pendingCursorH_[shapeSlot] = height;
+    cursorTexDirty_[shapeSlot] = true;
+}
+
+void GlCompositor::setCursorShape(int shape) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cursorShape_ = (shape >= 0 && shape < 3) ? shape : 0;
 }
 
 void GlCompositor::onTouchDown(float nx, float ny) {
@@ -962,24 +980,27 @@ void GlCompositor::drawCursorPass(const ZoomViewport& vp, const CanvasSettings& 
         tCount = 0;
     }
 
-    {
+    int activeShape = 0;
+    for (int slot = 0; slot < 3; ++slot) {
         std::vector<uint8_t> uploadBuf;
         int upW = 0, upH = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (cursorTexDirty_ && !pendingCursorRgba_.empty() && pendingCursorW_ > 0 && pendingCursorH_ > 0) {
-                uploadBuf = pendingCursorRgba_;
-                upW = pendingCursorW_;
-                upH = pendingCursorH_;
-                cursorTexDirty_ = false;
+            activeShape = cursorShape_;
+            if (cursorTexDirty_[slot] && !pendingCursorRgba_[slot].empty()
+                && pendingCursorW_[slot] > 0 && pendingCursorH_[slot] > 0) {
+                uploadBuf = pendingCursorRgba_[slot];
+                upW = pendingCursorW_[slot];
+                upH = pendingCursorH_[slot];
+                cursorTexDirty_[slot] = false;
             }
         }
         if (!uploadBuf.empty()) {
-            if (!cursorTexId_) {
-                glGenTextures(1, &cursorTexId_);
+            if (!cursorTexIds_[slot]) {
+                glGenTextures(1, &cursorTexIds_[slot]);
             }
             glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, cursorTexId_);
+            glBindTexture(GL_TEXTURE_2D, cursorTexIds_[slot]);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1037,9 +1058,12 @@ void GlCompositor::drawCursorPass(const ZoomViewport& vp, const CanvasSettings& 
     if (hwMouse && rCount == 0) return;
     glUniform1f(glGetUniformLocation(cursorProg_, "uCursorAlpha"), cs.alpha);
     glUniform1i(glGetUniformLocation(cursorProg_, "uHideCursorBody"), hwMouse ? 1 : 0);
-    if (cursorTexId_ != 0) {
+    GLuint chosenTex = cursorTexIds_[activeShape] != 0 ? cursorTexIds_[activeShape] : cursorTexIds_[0];
+    int effectiveShape = (cursorTexIds_[activeShape] != 0) ? activeShape : 0;
+    glUniform1i(glGetUniformLocation(cursorProg_, "uCursorShape"), effectiveShape);
+    if (chosenTex != 0) {
         glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, cursorTexId_);
+        glBindTexture(GL_TEXTURE_2D, chosenTex);
         glUniform1i(glGetUniformLocation(cursorProg_, "uCursorTex"), 1);
         glUniform1i(glGetUniformLocation(cursorProg_, "uHasCursorTex"), 1);
     } else {
