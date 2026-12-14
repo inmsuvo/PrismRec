@@ -69,6 +69,8 @@ public final class ConfigStore {
         c.studioCanvasPadding = prefs.getFloat("studioCanvasPadding", c.studioCanvasPadding);
         c.studioCornerRadius = prefs.getFloat("studioCornerRadius", c.studioCornerRadius);
         c.studioCanvasTheme = prefs.getInt("studioCanvasTheme", c.studioCanvasTheme);
+        c.postMotionBlurEnabled = prefs.getBoolean("postMotionBlurEnabled", c.postMotionBlurEnabled);
+        c.postMotionBlurStrength = prefs.getFloat("postMotionBlurStrength", c.postMotionBlurStrength);
         return c;
     }
 
@@ -123,6 +125,8 @@ public final class ConfigStore {
             .putFloat("studioCanvasPadding", c.studioCanvasPadding)
             .putFloat("studioCornerRadius", c.studioCornerRadius)
             .putInt("studioCanvasTheme", c.studioCanvasTheme)
+            .putBoolean("postMotionBlurEnabled", c.postMotionBlurEnabled)
+            .putFloat("postMotionBlurStrength", c.postMotionBlurStrength)
             .apply();
     }
 }

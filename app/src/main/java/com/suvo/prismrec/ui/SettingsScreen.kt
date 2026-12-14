@@ -170,6 +170,48 @@ fun SettingsScreen(
                         }
                         item {
                             PrismPanel {
+                                PrismSectionTitle("Motion Blur", "GPU shutter blur applied automatically after recording stops")
+                                PrismToggleRow(
+                                    title = "Post-Recording Motion Blur",
+                                    subtitle = "Smooths fast scrolls, swipes & zoom while keeping static text crisp",
+                                    checked = config.postMotionBlurEnabled,
+                                    onCheckedChange = { onConfigChange(config.copy().apply { postMotionBlurEnabled = it }) }
+                                )
+                                AnimatedVisibility(
+                                    visible = config.postMotionBlurEnabled,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut()
+                                ) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf(
+                                                "Subtle" to 0.35f,
+                                                "Natural" to 0.52f,
+                                                "Cinematic" to 0.72f
+                                            ).forEach { (label, valF) ->
+                                                PrismOptionChip(
+                                                    label = label,
+                                                    selected = kotlin.math.abs(config.postMotionBlurStrength - valF) < 0.06f,
+                                                    onClick = { onConfigChange(config.copy().apply { postMotionBlurStrength = valF }) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        PrismSliderRow(
+                                            title = "Shutter Strength",
+                                            valueLabel = "${(config.postMotionBlurStrength * 100).roundToInt()}%",
+                                            value = config.postMotionBlurStrength,
+                                            range = 0.20f..0.85f,
+                                            onValueChange = { onConfigChange(config.copy().apply { postMotionBlurStrength = it }) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            PrismPanel {
                                 PrismSectionTitle("Audio Mixer", "Dual-channel capture + separate WAV stems for editor")
                                 PrismToggleRow(
                                     title = "Internal System Audio",

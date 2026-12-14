@@ -139,6 +139,7 @@ public final class RecordingService extends Service {
         lastErrorMsg = msg;
         recordingActive = false;
         notifyListener();
+        PrismQuickTileService.requestSync(this);
         mainHandler.post(() -> Toast.makeText(RecordingService.this, msg, Toast.LENGTH_LONG).show());
     }
 
@@ -199,6 +200,7 @@ public final class RecordingService extends Service {
                     elapsedMsActive = 0L;
                     lastErrorMsg = "";
                     notifyListener();
+                    PrismQuickTileService.requestSync(RecordingService.this);
                     mainHandler.post(() -> {
                         overlay = new FloatingOverlayController(RecordingService.this, new FloatingOverlayController.Actions() {
                             @Override
@@ -270,16 +272,57 @@ public final class RecordingService extends Service {
                         }
                     }
                     notifyListener();
+                    PrismQuickTileService.requestSync(RecordingService.this);
                     mainHandler.post(() -> {
-                        if (error != null && !error.isEmpty()) {
-                            Toast.makeText(RecordingService.this, "Capture error: " + error, Toast.LENGTH_LONG).show();
-                        }
                         if (overlay != null) {
                             overlay.hide();
                             overlay = null;
                         }
-                        stopForeground(STOP_FOREGROUND_REMOVE);
-                        stopSelf();
+                        if (error != null && !error.isEmpty()) {
+                            Toast.makeText(RecordingService.this, "Capture error: " + error, Toast.LENGTH_LONG).show();
+                            stopForeground(STOP_FOREGROUND_REMOVE);
+                            stopSelf();
+                            return;
+                        }
+                        if (outputFile != null && outputFile.exists() && activeConfig != null && activeConfig.postMotionBlurEnabled) {
+                            lastErrorMsg = "Applying Motion Blur...";
+                            notifyListener();
+                            Toast.makeText(RecordingService.this, "Applying Motion Blur...", Toast.LENGTH_SHORT).show();
+                            Media3EditorEngine.INSTANCE.applyMotionBlurPostProcess(
+                                RecordingService.this,
+                                outputFile,
+                                activeConfig.postMotionBlurStrength,
+                                new Media3EditorEngine.Callback() {
+                                    @Override
+                                    public void onProgress(float progress) {
+                                        lastErrorMsg = "Motion Blur " + Math.round(progress * 100f) + "%";
+                                        notifyListener();
+                                    }
+
+                                    @Override
+                                    public void onComplete(File mbFile) {
+                                        lastErrorMsg = "";
+                                        lastSavedFile = mbFile.getName();
+                                        notifyListener();
+                                        Toast.makeText(RecordingService.this, "Motion Blur saved: " + mbFile.getName(), Toast.LENGTH_SHORT).show();
+                                        stopForeground(STOP_FOREGROUND_REMOVE);
+                                        stopSelf();
+                                    }
+
+                                    @Override
+                                    public void onError(String reason) {
+                                        lastErrorMsg = "";
+                                        notifyListener();
+                                        Toast.makeText(RecordingService.this, "Motion Blur skipped (raw saved): " + reason, Toast.LENGTH_LONG).show();
+                                        stopForeground(STOP_FOREGROUND_REMOVE);
+                                        stopSelf();
+                                    }
+                                }
+                            );
+                        } else {
+                            stopForeground(STOP_FOREGROUND_REMOVE);
+                            stopSelf();
+                        }
                     });
                 }
 
@@ -307,6 +350,7 @@ public final class RecordingService extends Service {
         } else {
             recordingActive = false;
             notifyListener();
+            PrismQuickTileService.requestSync(this);
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
         }
@@ -371,6 +415,7 @@ public final class RecordingService extends Service {
             overlay.hide();
             overlay = null;
         }
+        PrismQuickTileService.requestSync(this);
         super.onDestroy();
     }
 }

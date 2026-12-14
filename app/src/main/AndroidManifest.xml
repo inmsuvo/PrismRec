@@ -26,10 +26,28 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.QuickRecordActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".core.RecordingService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone" />
+
+        <service
+            android:name=".core.PrismQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_tile"
+            android:label="PrismRec"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".core.PrismAccessibilityService"

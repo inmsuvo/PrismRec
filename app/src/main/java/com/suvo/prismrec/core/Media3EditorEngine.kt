@@ -101,6 +101,8 @@ data class Media3ProjectSpec(
     val brightness: Float = 0.0f,   // -0.5 .. +0.5
     val contrast: Float = 0.0f,     // -0.5 .. +0.5
     val saturation: Float = 0.0f,   // -100 .. +100
+    val motionBlurEnabled: Boolean = false,
+    val motionBlurStrength: Float = 0.50f,
     val textOverlay: TextOverlaySpec = TextOverlaySpec()
 )
 
@@ -196,6 +198,11 @@ object Media3EditorEngine {
         }
         if (abs(spec.saturation) > 1.0f) {
             effects.add(HslAdjustment.Builder().adjustSaturation(spec.saturation.coerceIn(-100f, 100f)).build())
+        }
+
+        // 5b. GPU Temporal Motion Blur (applied before text so text stays crisp)
+        if (spec.motionBlurEnabled && spec.motionBlurStrength > 0.05f) {
+            effects.add(MotionBlurGlEffect(spec.motionBlurStrength.coerceIn(0.10f, 0.85f)))
         }
 
         // 6. Text Overlay Burn-In
@@ -326,6 +333,85 @@ object Media3EditorEngine {
                 mainHandler.postDelayed(poller, 120L)
             } catch (t: Throwable) {
                 callback.onError("${t.javaClass.simpleName}: ${t.message ?: "Export error"}")
+            }
+        }
+    }
+
+    fun applyMotionBlurPostProcess(
+        context: Context,
+        inputFile: File,
+        strength: Float,
+        callback: Callback
+    ) {
+        val appCtx = context.applicationContext
+        val mainHandler = Handler(Looper.getMainLooper())
+        mainHandler.post {
+            try {
+                if (!inputFile.exists()) {
+                    callback.onError("Recorded file not found")
+                    return@post
+                }
+                val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val outDir = inputFile.parentFile ?: File(
+                    appCtx.getExternalFilesDir(Environment.DIRECTORY_MOVIES),
+                    "PrismRec"
+                ).apply { mkdirs() }
+                if (!outDir.exists()) outDir.mkdirs()
+                val outFile = File(outDir, "PrismRec_MB_$ts.mp4")
+
+                val mediaItem = MediaItem.fromUri(Uri.fromFile(inputFile))
+                val edited = EditedMediaItem.Builder(mediaItem)
+                    .setEffects(Effects(emptyList(), listOf(MotionBlurGlEffect(strength.coerceIn(0.10f, 0.85f)))))
+                    .build()
+
+                val progressHolder = ProgressHolder()
+                var finished = false
+
+                val transformer = Transformer.Builder(appCtx)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            finished = true
+                            Thread {
+                                copyToPublicMediaStore(appCtx, outFile)
+                                mainHandler.post {
+                                    callback.onProgress(1f)
+                                    callback.onComplete(outFile)
+                                }
+                            }.start()
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            finished = true
+                            if (outFile.exists()) outFile.delete()
+                            callback.onError("Motion blur failed: ${exportException.errorCodeName}")
+                        }
+                    })
+                    .build()
+
+                transformer.start(edited, outFile.absolutePath)
+
+                val poller = object : Runnable {
+                    override fun run() {
+                        if (finished) return
+                        try {
+                            val state = transformer.getProgress(progressHolder)
+                            if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                callback.onProgress((progressHolder.progress / 100f).coerceIn(0f, 0.99f))
+                            }
+                        } catch (_: Throwable) {
+                        }
+                        if (!finished) {
+                            mainHandler.postDelayed(this, 150L)
+                        }
+                    }
+                }
+                mainHandler.postDelayed(poller, 150L)
+            } catch (t: Throwable) {
+                callback.onError("${t.javaClass.simpleName}: ${t.message ?: "Motion blur error"}")
             }
         }
     }

@@ -90,6 +90,10 @@ public final class RecorderConfig {
     public float studioCornerRadius = 0.032f;
     public int studioCanvasTheme = 0;
 
+    // Post-recording GPU Motion Blur
+    public boolean postMotionBlurEnabled = false;
+    public float postMotionBlurStrength = 0.50f;
+
     public RecorderConfig copy() {
         RecorderConfig c = new RecorderConfig();
         c.resolutionPreset = this.resolutionPreset;
@@ -141,6 +145,8 @@ public final class RecorderConfig {
         c.studioCanvasPadding = this.studioCanvasPadding;
         c.studioCornerRadius = this.studioCornerRadius;
         c.studioCanvasTheme = this.studioCanvasTheme;
+        c.postMotionBlurEnabled = this.postMotionBlurEnabled;
+        c.postMotionBlurStrength = this.postMotionBlurStrength;
         return c;
     }
 

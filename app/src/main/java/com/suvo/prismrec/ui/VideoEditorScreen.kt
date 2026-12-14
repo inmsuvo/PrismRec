@@ -135,6 +135,8 @@ private data class EditorUndoState(
     val brightness: Float,
     val contrast: Float,
     val saturation: Float,
+    val motionBlurEnabled: Boolean,
+    val motionBlurStrength: Float,
     val textOverlay: TextOverlaySpec
 )
 
@@ -182,6 +184,8 @@ fun VideoEditorScreen(
     var brightness by remember(file) { mutableFloatStateOf(0f) }
     var contrast by remember(file) { mutableFloatStateOf(0f) }
     var saturation by remember(file) { mutableFloatStateOf(0f) }
+    var motionBlurEnabled by remember(file) { mutableStateOf(false) }
+    var motionBlurStrength by remember(file) { mutableFloatStateOf(0.50f) }
     var textOverlay by remember(file) { mutableStateOf(TextOverlaySpec()) }
 
     // Undo / Redo
@@ -223,6 +227,8 @@ fun VideoEditorScreen(
         brightness = brightness,
         contrast = contrast,
         saturation = saturation,
+        motionBlurEnabled = motionBlurEnabled,
+        motionBlurStrength = motionBlurStrength,
         textOverlay = textOverlay
     )
 
@@ -242,6 +248,8 @@ fun VideoEditorScreen(
         brightness = s.brightness
         contrast = s.contrast
         saturation = s.saturation
+        motionBlurEnabled = s.motionBlurEnabled
+        motionBlurStrength = s.motionBlurStrength
         textOverlay = s.textOverlay
         val newTotal = max(250L, s.clips.sumOf { it.effectiveDurationMs })
         playheadOutMs = playheadOutMs.coerceIn(0L, newTotal)
@@ -520,7 +528,7 @@ fun VideoEditorScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${formatTimeMs(totalOutputMs)}  •  ${clips.size} clip${if (clips.size == 1) "" else "s"}  •  ${aspectPreset.label}",
+                    text = "${formatTimeMs(totalOutputMs)}  •  ${clips.size} clip${if (clips.size == 1) "" else "s"}  •  ${aspectPreset.label}${if (motionBlurEnabled) "  •  MB ${(motionBlurStrength * 100).roundToInt()}%" else ""}",
                     color = PrismTokens.TextSecondary,
                     fontSize = 10.5.sp,
                     fontFamily = PrismFonts.Mono
@@ -587,6 +595,8 @@ fun VideoEditorScreen(
                             brightness = brightness,
                             contrast = contrast,
                             saturation = saturation,
+                            motionBlurEnabled = motionBlurEnabled,
+                            motionBlurStrength = motionBlurStrength,
                             textOverlay = textOverlay
                         )
                         Media3EditorEngine.exportProject(
@@ -1196,17 +1206,46 @@ fun VideoEditorScreen(
                 }
 
                 4 -> {
-                    // FILTERS
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterPreset.entries.forEach { f ->
-                            ChoiceChip(f.label, filterPreset == f) {
+                    // FILTERS + MOTION BLUR SWITCH (for any normal video in editor)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterPreset.entries.forEach { f ->
+                                ChoiceChip(f.label, filterPreset == f) {
+                                    pushUndo()
+                                    filterPreset = f
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ChoiceChip(
+                                label = if (motionBlurEnabled) "Motion Blur: ON" else "Motion Blur: OFF",
+                                selected = motionBlurEnabled
+                            ) {
                                 pushUndo()
-                                filterPreset = f
+                                motionBlurEnabled = !motionBlurEnabled
+                            }
+                            if (motionBlurEnabled) {
+                                listOf("35%" to 0.35f, "50%" to 0.50f, "72%" to 0.72f).forEach { (lbl, v) ->
+                                    ChoiceChip(lbl, abs(motionBlurStrength - v) < 0.05f, Modifier.weight(1f)) {
+                                        pushUndo()
+                                        motionBlurStrength = v
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "Applies GPU shutter blur on Export",
+                                    color = PrismTokens.TextSecondary,
+                                    fontSize = 10.5.sp
+                                )
                             }
                         }
                     }
