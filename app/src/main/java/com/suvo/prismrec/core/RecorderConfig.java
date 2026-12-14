@@ -1,0 +1,157 @@
+package com.suvo.prismrec.core;
+
+public final class RecorderConfig {
+
+    public static final int RESOLUTION_720P = 720;
+    public static final int RESOLUTION_1080P = 1080;
+    public static final int RESOLUTION_NATIVE = 0;
+
+    public static final int CODEC_H264 = 0;
+    public static final int CODEC_HEVC = 1;
+
+    public static final int CURSOR_MAC_ARROW = 0;
+    public static final int CURSOR_STUDIO_POINTER = 1;
+    public static final int CURSOR_FOCUS_RING = 2;
+    public static final int CURSOR_MINIMAL_DOT = 3;
+
+    public static final int TOOL_PEN = 0;
+    public static final int TOOL_HIGHLIGHTER = 1;
+    public static final int TOOL_ARROW = 2;
+    public static final int TOOL_RECTANGLE = 3;
+    public static final int TOOL_LASER = 4;
+
+    public static final int TOUCH_MODE_AUTO = 0;
+    public static final int TOUCH_MODE_SHIZUKU = 1;
+    public static final int TOUCH_MODE_ACCESSIBILITY = 2;
+
+    public int resolutionPreset = RESOLUTION_1080P;
+    public int fps = 60;
+    public int bitrateMbps = 18;
+    public int codec = CODEC_H264;
+    public int countdownSec = 3;
+
+    public boolean recordInternalAudio = true;
+    public boolean recordMicAudio = true;
+    public float internalAudioGain = 1.0f;
+    public float micAudioGain = 1.0f;
+
+    public boolean cursorEnabled = true;
+    public int cursorStyle = CURSOR_MAC_ARROW;
+    public float cursorSizePx = 46.0f;
+    public float cursorSpringSpeed = 16.0f;
+    public boolean cursorClickRipple = true;
+    public boolean cursorSwipeTrail = true;
+    public boolean cursorShadow = true;
+    public int cursorAccentArgb = 0xFF00D1FF;
+    public int touchCaptureMode = TOUCH_MODE_AUTO;
+
+    public boolean autoZoomEnabled = true;
+    public float autoZoomScale = 1.85f;
+    public float autoZoomSpeed = 6.5f;
+    public float autoZoomIdleResetSec = 2.8f;
+    public boolean autoZoomFollowCursor = true;
+
+    public boolean liveDrawEnabled = true;
+    public int defaultDrawTool = TOOL_PEN;
+    public float drawStrokeWidthPx = 8.0f;
+    public int drawColorArgb = 0xFFFF3B5C;
+    public float laserFadeSec = 2.0f;
+
+    public boolean autoBlurPasswords = true;
+    public boolean showFloatingControls = true;
+    public float floatingPillOpacity = 0.85f;
+    public boolean saveTelemetrySidecar = true;
+
+    public boolean studioCanvasEnabled = false;
+    public float studioCanvasPadding = 0.055f;
+    public float studioCornerRadius = 0.032f;
+    public int studioCanvasTheme = 0;
+
+    public RecorderConfig copy() {
+        RecorderConfig c = new RecorderConfig();
+        c.resolutionPreset = this.resolutionPreset;
+        c.fps = this.fps;
+        c.bitrateMbps = this.bitrateMbps;
+        c.codec = this.codec;
+        c.countdownSec = this.countdownSec;
+        c.recordInternalAudio = this.recordInternalAudio;
+        c.recordMicAudio = this.recordMicAudio;
+        c.internalAudioGain = this.internalAudioGain;
+        c.micAudioGain = this.micAudioGain;
+        c.cursorEnabled = this.cursorEnabled;
+        c.cursorStyle = this.cursorStyle;
+        c.cursorSizePx = this.cursorSizePx;
+        c.cursorSpringSpeed = this.cursorSpringSpeed;
+        c.cursorClickRipple = this.cursorClickRipple;
+        c.cursorSwipeTrail = this.cursorSwipeTrail;
+        c.cursorShadow = this.cursorShadow;
+        c.cursorAccentArgb = this.cursorAccentArgb;
+        c.touchCaptureMode = this.touchCaptureMode;
+        c.autoZoomEnabled = this.autoZoomEnabled;
+        c.autoZoomScale = this.autoZoomScale;
+        c.autoZoomSpeed = this.autoZoomSpeed;
+        c.autoZoomIdleResetSec = this.autoZoomIdleResetSec;
+        c.autoZoomFollowCursor = this.autoZoomFollowCursor;
+        c.liveDrawEnabled = this.liveDrawEnabled;
+        c.defaultDrawTool = this.defaultDrawTool;
+        c.drawStrokeWidthPx = this.drawStrokeWidthPx;
+        c.drawColorArgb = this.drawColorArgb;
+        c.laserFadeSec = this.laserFadeSec;
+        c.autoBlurPasswords = this.autoBlurPasswords;
+        c.showFloatingControls = this.showFloatingControls;
+        c.floatingPillOpacity = this.floatingPillOpacity;
+        c.saveTelemetrySidecar = this.saveTelemetrySidecar;
+        c.studioCanvasEnabled = this.studioCanvasEnabled;
+        c.studioCanvasPadding = this.studioCanvasPadding;
+        c.studioCornerRadius = this.studioCornerRadius;
+        c.studioCanvasTheme = this.studioCanvasTheme;
+        return c;
+    }
+
+    public static RecorderConfig tutorialPreset() {
+        RecorderConfig c = new RecorderConfig();
+        c.resolutionPreset = RESOLUTION_1080P;
+        c.fps = 60;
+        c.bitrateMbps = 18;
+        c.cursorEnabled = true;
+        c.cursorStyle = CURSOR_MAC_ARROW;
+        c.cursorClickRipple = true;
+        c.cursorSwipeTrail = true;
+        c.autoZoomEnabled = true;
+        c.autoZoomScale = 1.9f;
+        c.liveDrawEnabled = true;
+        c.studioCanvasEnabled = true;
+        c.studioCanvasTheme = 0;
+        return c;
+    }
+
+    public static RecorderConfig reelsPreset() {
+        RecorderConfig c = new RecorderConfig();
+        c.resolutionPreset = RESOLUTION_1080P;
+        c.fps = 60;
+        c.bitrateMbps = 22;
+        c.cursorEnabled = true;
+        c.cursorStyle = CURSOR_STUDIO_POINTER;
+        c.cursorClickRipple = true;
+        c.cursorSwipeTrail = true;
+        c.autoZoomEnabled = true;
+        c.autoZoomScale = 2.1f;
+        c.autoZoomSpeed = 8.0f;
+        c.studioCanvasEnabled = true;
+        c.studioCanvasPadding = 0.045f;
+        c.studioCanvasTheme = 2;
+        return c;
+    }
+
+    public static RecorderConfig raw1080pPreset() {
+        RecorderConfig c = new RecorderConfig();
+        c.resolutionPreset = RESOLUTION_1080P;
+        c.fps = 60;
+        c.bitrateMbps = 20;
+        c.cursorEnabled = false;
+        c.autoZoomEnabled = false;
+        c.studioCanvasEnabled = false;
+        c.liveDrawEnabled = true;
+        return c;
+    }
+}

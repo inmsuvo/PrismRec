@@ -1,0 +1,4 @@
+-keep class com.suvo.prismrec.core.NativeEngine { *; }
+-keep class com.suvo.prismrec.core.RecorderConfig { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PrismRec" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@color/prism_bg</item>
+        <item name="android:navigationBarColor">@color/prism_bg</item>
+        <item name="android:windowBackground">@color/prism_bg</item>
+    </style>
+</resources>

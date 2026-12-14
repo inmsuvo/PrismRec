@@ -1,0 +1,268 @@
+package com.suvo.prismrec.core;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+
+import com.suvo.prismrec.R;
+import com.suvo.prismrec.ui.MainActivity;
+
+import java.io.File;
+
+public final class RecordingService extends Service {
+
+    public static final String ACTION_START = "com.suvo.prismrec.action.START";
+    public static final String ACTION_STOP = "com.suvo.prismrec.action.STOP";
+    public static final String ACTION_TOGGLE_PAUSE = "com.suvo.prismrec.action.TOGGLE_PAUSE";
+    public static final String EXTRA_RESULT_CODE = "result_code";
+    public static final String EXTRA_RESULT_DATA = "result_data";
+
+    private static final String CHANNEL_ID = "prismrec_recording_channel";
+    private static final int NOTIF_ID = 1042;
+
+    public interface StatusListener {
+        void onStatusChanged(boolean recording, boolean paused, long elapsedMs, float zoom, String lastFile);
+    }
+
+    private static volatile StatusListener statusListener;
+    private static volatile boolean recordingActive = false;
+    private static volatile boolean pausedActive = false;
+    private static volatile long elapsedMsActive = 0L;
+    private static volatile float zoomActive = 1.0f;
+    private static volatile String lastSavedFile = "";
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private ScreenRecorderEngine engine;
+    private FloatingOverlayController overlay;
+    private RecorderConfig activeConfig;
+
+    public static void setStatusListener(StatusListener listener) {
+        statusListener = listener;
+        if (listener != null) {
+            listener.onStatusChanged(recordingActive, pausedActive, elapsedMsActive, zoomActive, lastSavedFile);
+        }
+    }
+
+    public static boolean isRecordingActive() {
+        return recordingActive;
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) return START_NOT_STICKY;
+        String action = intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            stopRecording();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_TOGGLE_PAUSE.equals(action)) {
+            if (engine != null) {
+                engine.togglePause();
+                if (overlay != null) overlay.updatePausedState(engine.isPaused());
+            }
+            return START_STICKY;
+        }
+        if (ACTION_START.equals(action)) {
+            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
+            Intent resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA);
+            if (resultCode != 0 && resultData != null) {
+                startRecording(resultCode, resultData);
+            } else {
+                stopSelf();
+            }
+        }
+        return START_STICKY;
+    }
+
+    private void startRecording(int resultCode, Intent resultData) {
+        activeConfig = new ConfigStore(this).load();
+        boolean hasAudioPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED;
+
+        Notification notif = buildNotification(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            if (hasAudioPerm && (activeConfig.recordMicAudio || activeConfig.recordInternalAudio)) {
+                fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            startForeground(NOTIF_ID, notif, fgsType);
+        } else {
+            startForeground(NOTIF_ID, notif);
+        }
+
+        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm == null) {
+            stopSelf();
+            return;
+        }
+        MediaProjection projection = mpm.getMediaProjection(resultCode, resultData);
+        if (projection == null) {
+            stopSelf();
+            return;
+        }
+
+        engine = new ScreenRecorderEngine(this, activeConfig, new ScreenRecorderEngine.Callback() {
+            @Override
+            public void onStarted(String fileName) {
+                recordingActive = true;
+                pausedActive = false;
+                elapsedMsActive = 0L;
+                notifyListener();
+                mainHandler.post(() -> {
+                    overlay = new FloatingOverlayController(RecordingService.this, new FloatingOverlayController.Actions() {
+                        @Override
+                        public void onTogglePause() {
+                            if (engine != null) {
+                                engine.togglePause();
+                                if (overlay != null) overlay.updatePausedState(engine.isPaused());
+                            }
+                        }
+
+                        @Override
+                        public void onToggleZoom() {
+                            if (engine != null) engine.toggleManualZoom();
+                        }
+
+                        @Override
+                        public void onBookmark() {
+                            if (engine != null) engine.addBookmark();
+                        }
+
+                        @Override
+                        public void onStop() {
+                            stopRecording();
+                        }
+
+                        @Override
+                        public NativeEngine getEngine() {
+                            return engine != null ? engine.getNativeEngine() : null;
+                        }
+
+                        @Override
+                        public RecorderConfig getConfig() {
+                            return activeConfig;
+                        }
+                    });
+                    overlay.show();
+                });
+            }
+
+            @Override
+            public void onStopped(File outputFile, String error) {
+                recordingActive = false;
+                pausedActive = false;
+                zoomActive = 1.0f;
+                if (error == null && outputFile != null) {
+                    lastSavedFile = outputFile.getName();
+                }
+                notifyListener();
+                mainHandler.post(() -> {
+                    if (overlay != null) {
+                        overlay.hide();
+                        overlay = null;
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                    stopSelf();
+                });
+            }
+
+            @Override
+            public void onTick(long elapsedMs, boolean paused, float currentZoom) {
+                elapsedMsActive = elapsedMs;
+                pausedActive = paused;
+                zoomActive = currentZoom;
+                notifyListener();
+            }
+        });
+
+        engine.start(projection, hasAudioPerm);
+    }
+
+    private void stopRecording() {
+        if (engine != null) {
+            engine.stop();
+        } else {
+            recordingActive = false;
+            notifyListener();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+        }
+    }
+
+    private void notifyListener() {
+        StatusListener l = statusListener;
+        if (l != null) {
+            mainHandler.post(() -> l.onStatusChanged(
+                recordingActive, pausedActive, elapsedMsActive, zoomActive, lastSavedFile));
+        }
+    }
+
+    private Notification buildNotification(boolean isPaused) {
+        Intent openIntent = new Intent(this, MainActivity.class);
+        PendingIntent openPi = PendingIntent.getActivity(
+            this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+        Intent stopIntent = new Intent(this, RecordingService.class).setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(
+            this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+        Intent pauseIntent = new Intent(this, RecordingService.class).setAction(ACTION_TOGGLE_PAUSE);
+        PendingIntent pausePi = PendingIntent.getService(
+            this, 2, pauseIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notif_record)
+            .setContentTitle("PrismRec Studio Active")
+            .setContentText(isPaused ? "Recording paused" : "Capturing 1080p hardware stream")
+            .setOngoing(true)
+            .setContentIntent(openPi)
+            .addAction(R.drawable.ic_notif_record, isPaused ? "Resume" : "Pause", pausePi)
+            .addAction(R.drawable.ic_notif_stop, "Stop", stopPi)
+            .build();
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = new NotificationChannel(
+                CHANNEL_ID, "Screen Recording", NotificationManager.IMPORTANCE_LOW);
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.createNotificationChannel(ch);
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (overlay != null) {
+            overlay.hide();
+            overlay = null;
+        }
+        super.onDestroy();
+    }
+}

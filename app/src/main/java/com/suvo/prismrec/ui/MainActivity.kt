@@ -1,0 +1,272 @@
+package com.suvo.prismrec.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.suvo.prismrec.core.ConfigStore
+import com.suvo.prismrec.core.PrismAccessibilityService
+import com.suvo.prismrec.core.RecorderConfig
+import com.suvo.prismrec.core.RecordingService
+import com.suvo.prismrec.core.TouchCaptureManager
+import rikka.shizuku.Shizuku
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+
+    private lateinit var configStore: ConfigStore
+    private var configState by mutableStateOf(RecorderConfig())
+    private var uiState by mutableStateOf(StudioUiState())
+    private var activeTab by mutableIntStateOf(0)
+
+    private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        refreshEnvironmentState()
+    }
+
+    private val projectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val svc = Intent(this, RecordingService::class.java).apply {
+                action = RecordingService.ACTION_START
+                putExtra(RecordingService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(RecordingService.EXTRA_RESULT_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(this, svc)
+        }
+    }
+
+    private val runtimePermsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        launchScreenCapturePrompt()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configStore = ConfigStore(this)
+        configState = configStore.load()
+
+        try {
+            Shizuku.addRequestPermissionResultListener(shizukuPermListener)
+        } catch (_: Throwable) {
+        }
+
+        RecordingService.setStatusListener { recording, paused, elapsedMs, zoom, _ ->
+            uiState = uiState.copy(
+                isRecording = recording,
+                isPaused = paused,
+                elapsedMs = elapsedMs,
+                currentZoom = zoom,
+                recordings = loadRecordings()
+            )
+        }
+
+        setContent {
+            PrismTheme {
+                Scaffold(
+                    containerColor = PrismTokens.Bg,
+                    bottomBar = {
+                        NavigationBar(
+                            containerColor = PrismTokens.Surface,
+                            contentColor = PrismTokens.TextPrimary
+                        ) {
+                            NavigationBarItem(
+                                selected = activeTab == 0,
+                                onClick = { activeTab = 0 },
+                                icon = { Icon(Icons.Default.Videocam, contentDescription = "Studio") },
+                                label = { Text("Studio") },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = PrismTokens.Accent,
+                                    selectedTextColor = PrismTokens.Accent,
+                                    indicatorColor = PrismTokens.Accent.copy(alpha = 0.14f),
+                                    unselectedIconColor = PrismTokens.TextSecondary,
+                                    unselectedTextColor = PrismTokens.TextSecondary
+                                )
+                            )
+                            NavigationBarItem(
+                                selected = activeTab == 1,
+                                onClick = { activeTab = 1 },
+                                icon = { Icon(Icons.Default.Tune, contentDescription = "Settings") },
+                                label = { Text("Settings") },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = PrismTokens.Accent,
+                                    selectedTextColor = PrismTokens.Accent,
+                                    indicatorColor = PrismTokens.Accent.copy(alpha = 0.14f),
+                                    unselectedIconColor = PrismTokens.TextSecondary,
+                                    unselectedTextColor = PrismTokens.TextSecondary
+                                )
+                            )
+                        }
+                    }
+                ) { innerPadding ->
+                    Box(modifier = Modifier.padding(innerPadding)) {
+                        if (activeTab == 0) {
+                            HomeScreen(
+                                config = configState,
+                                state = uiState,
+                                onConfigChange = { updateConfig(it) },
+                                onStartOrStop = { handleStartOrStop() },
+                                onTogglePause = {
+                                    startService(Intent(this@MainActivity, RecordingService::class.java).apply {
+                                        action = RecordingService.ACTION_TOGGLE_PAUSE
+                                    })
+                                },
+                                onRequestShizuku = { requestShizukuPermission() },
+                                onOpenAccessibility = {
+                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                },
+                                onRequestOverlay = {
+                                    if (!Settings.canDrawOverlays(this@MainActivity)) {
+                                        startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                Uri.parse("package:$packageName")
+                                            )
+                                        )
+                                    }
+                                },
+                                onPlayFile = { playRecording(it) },
+                                onDeleteFile = { deleteRecording(it) }
+                            )
+                        } else {
+                            SettingsScreen(
+                                config = configState,
+                                onConfigChange = { updateConfig(it) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshEnvironmentState()
+    }
+
+    override fun onDestroy() {
+        try {
+            Shizuku.removeRequestPermissionResultListener(shizukuPermListener)
+        } catch (_: Throwable) {
+        }
+        RecordingService.setStatusListener(null)
+        super.onDestroy()
+    }
+
+    private fun updateConfig(updated: RecorderConfig) {
+        configState = updated
+        configStore.save(updated)
+    }
+
+    private fun refreshEnvironmentState() {
+        uiState = uiState.copy(
+            shizukuReady = TouchCaptureManager.isShizukuReady(),
+            accessibilityReady = PrismAccessibilityService.isRunning(),
+            overlayReady = Settings.canDrawOverlays(this),
+            recordings = loadRecordings()
+        )
+    }
+
+    private fun requestShizukuPermission() {
+        try {
+            if (!Shizuku.pingBinder()) {
+                Toast.makeText(this, "Start Shizuku app first, then tap again", Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                Shizuku.requestPermission(1001)
+            } else {
+                refreshEnvironmentState()
+            }
+        } catch (_: Throwable) {
+            Toast.makeText(this, "Shizuku service not active", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun handleStartOrStop() {
+        if (RecordingService.isRecordingActive()) {
+            startService(Intent(this, RecordingService::class.java).apply {
+                action = RecordingService.ACTION_STOP
+            })
+            return
+        }
+        val needed = mutableListOf<String>()
+        if ((configState.recordMicAudio || configState.recordInternalAudio) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed += Manifest.permission.RECORD_AUDIO
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (needed.isNotEmpty()) {
+            runtimePermsLauncher.launch(needed.toTypedArray())
+        } else {
+            launchScreenCapturePrompt()
+        }
+    }
+
+    private fun launchScreenCapturePrompt() {
+        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+
+    private fun loadRecordings(): List<File> {
+        val dir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "PrismRec")
+        if (!dir.exists()) return emptyList()
+        return dir.listFiles { f -> f.isFile && f.name.endsWith(".mp4") }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
+
+    private fun playRecording(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/mp4")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+            Toast.makeText(this, "No video player found", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun deleteRecording(file: File) {
+        file.delete()
+        File(file.parentFile, file.name.replace(".mp4", ".prismrec.json")).delete()
+        refreshEnvironmentState()
+    }
+}

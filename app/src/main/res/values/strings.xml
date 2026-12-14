@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PrismRec</string>
+    <string name="accessibility_service_label">PrismRec Cursor &amp; Privacy Engine</string>
+    <string name="accessibility_service_description">Tracks tapped UI bounds for smooth cursor glide when Shizuku is off, and automatically blurs password fields during recording.</string>
+</resources>
