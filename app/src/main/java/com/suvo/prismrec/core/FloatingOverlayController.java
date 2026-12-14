@@ -1,6 +1,7 @@
 package com.suvo.prismrec.core;
 
 import android.animation.Animator;
+import android.annotation.SuppressLint;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
@@ -579,6 +580,7 @@ public final class FloatingOverlayController {
         rootView.postDelayed(applyTask, 350L);
     }
 
+    @SuppressLint({"BlockedPrivateApi", "PrivateApi", "DiscouragedPrivateApi"})
     private static boolean trySetSkipScreenshot(View view, boolean skip) {
         if (view == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
         try {
