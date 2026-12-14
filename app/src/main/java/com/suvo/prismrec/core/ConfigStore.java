@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 public final class ConfigStore {
-    private static final String PREFS = "prismrec_config_v1";
+    private static final String PREFS = "prismrec_config_v2";
 
     private final SharedPreferences prefs;
 
@@ -49,8 +49,17 @@ public final class ConfigStore {
 
         c.autoBlurPasswords = prefs.getBoolean("autoBlurPasswords", c.autoBlurPasswords);
         c.showFloatingControls = prefs.getBoolean("showFloatingControls", c.showFloatingControls);
-        c.hidePillDuringRecording = prefs.getBoolean("hidePillDuringRecording", c.hidePillDuringRecording);
+        c.pillVisibilityMode = prefs.getInt("pillVisibilityMode", c.pillVisibilityMode);
+        c.pillIconStyle = prefs.getInt("pillIconStyle", c.pillIconStyle);
+        c.customPillIconPath = prefs.getString("customPillIconPath", c.customPillIconPath);
+        c.pillSizeDp = prefs.getInt("pillSizeDp", c.pillSizeDp);
         c.floatingPillOpacity = prefs.getFloat("floatingPillOpacity", c.floatingPillOpacity);
+        c.pillShowDraw = prefs.getBoolean("pillShowDraw", c.pillShowDraw);
+        c.pillShowMicMute = prefs.getBoolean("pillShowMicMute", c.pillShowMicMute);
+        c.pillShowSysMute = prefs.getBoolean("pillShowSysMute", c.pillShowSysMute);
+        c.pillShowZoom = prefs.getBoolean("pillShowZoom", c.pillShowZoom);
+        c.pillShowBookmark = prefs.getBoolean("pillShowBookmark", c.pillShowBookmark);
+        c.pillShowPause = prefs.getBoolean("pillShowPause", c.pillShowPause);
         c.saveTelemetrySidecar = prefs.getBoolean("saveTelemetrySidecar", c.saveTelemetrySidecar);
 
         c.studioCanvasEnabled = prefs.getBoolean("studioCanvasEnabled", c.studioCanvasEnabled);
@@ -92,8 +101,17 @@ public final class ConfigStore {
             .putFloat("laserFadeSec", c.laserFadeSec)
             .putBoolean("autoBlurPasswords", c.autoBlurPasswords)
             .putBoolean("showFloatingControls", c.showFloatingControls)
-            .putBoolean("hidePillDuringRecording", c.hidePillDuringRecording)
+            .putInt("pillVisibilityMode", c.pillVisibilityMode)
+            .putInt("pillIconStyle", c.pillIconStyle)
+            .putString("customPillIconPath", c.customPillIconPath != null ? c.customPillIconPath : "")
+            .putInt("pillSizeDp", c.pillSizeDp)
             .putFloat("floatingPillOpacity", c.floatingPillOpacity)
+            .putBoolean("pillShowDraw", c.pillShowDraw)
+            .putBoolean("pillShowMicMute", c.pillShowMicMute)
+            .putBoolean("pillShowSysMute", c.pillShowSysMute)
+            .putBoolean("pillShowZoom", c.pillShowZoom)
+            .putBoolean("pillShowBookmark", c.pillShowBookmark)
+            .putBoolean("pillShowPause", c.pillShowPause)
             .putBoolean("saveTelemetrySidecar", c.saveTelemetrySidecar)
             .putBoolean("studioCanvasEnabled", c.studioCanvasEnabled)
             .putFloat("studioCanvasPadding", c.studioCanvasPadding)

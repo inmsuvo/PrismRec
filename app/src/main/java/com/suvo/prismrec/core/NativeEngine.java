@@ -48,6 +48,10 @@ public final class NativeEngine {
         );
     }
 
+    public void setPillEraseMask(boolean enabled, float cx, float cy, float rx, float ry, float alpha) {
+        if (handle != 0) nativeSetPillEraseMask(handle, enabled, cx, cy, rx, ry, alpha);
+    }
+
     public void onTouchDown(float nx, float ny) {
         if (handle != 0) nativeOnTouchDown(handle, nx, ny);
     }
@@ -122,6 +126,8 @@ public final class NativeEngine {
         float idleResetSec, boolean followCursor);
     private static native void nativeUpdateCanvasSettings(
         long handle, boolean enabled, float padding, float cornerRadius, int themeIndex);
+    private static native void nativeSetPillEraseMask(
+        long handle, boolean enabled, float cx, float cy, float rx, float ry, float alpha);
     private static native void nativeOnTouchDown(long handle, float nx, float ny);
     private static native void nativeOnTouchMove(long handle, float nx, float ny);
     private static native void nativeOnTouchUp(long handle, float nx, float ny);

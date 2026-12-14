@@ -51,6 +51,8 @@ public final class ScreenRecorderEngine {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean paused = new AtomicBoolean(false);
+    private final AtomicBoolean micMuted = new AtomicBoolean(false);
+    private final AtomicBoolean sysAudioMuted = new AtomicBoolean(false);
     private final AtomicBoolean frameAvailable = new AtomicBoolean(false);
     private final AtomicBoolean stoppedBySystem = new AtomicBoolean(false);
     private final Object muxerLock = new Object();
@@ -153,6 +155,26 @@ public final class ScreenRecorderEngine {
             nativeEngine.toggleManualZoom();
             telemetry.logEvent("manual_zoom", 0.5f, 0.5f, "toggle");
         }
+    }
+
+    public boolean toggleMicMute() {
+        boolean next = !micMuted.get();
+        micMuted.set(next);
+        return next;
+    }
+
+    public boolean toggleSysAudioMute() {
+        boolean next = !sysAudioMuted.get();
+        sysAudioMuted.set(next);
+        return next;
+    }
+
+    public boolean isMicMuted() {
+        return micMuted.get();
+    }
+
+    public boolean isSysAudioMuted() {
+        return sysAudioMuted.get();
     }
 
     public void stop() {
@@ -490,9 +512,33 @@ public final class ScreenRecorderEngine {
             audioCodec.configure(aFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             audioCodec.start();
 
+            File sysStemFile = (internalRec != null && outputFile != null)
+                ? new File(outputFile.getParentFile(), outputFile.getName().replace(".mp4", "_sys.wav"))
+                : null;
+            File micStemFile = (micRec != null && outputFile != null)
+                ? new File(outputFile.getParentFile(), outputFile.getName().replace(".mp4", "_mic.wav"))
+                : null;
+            BufferedOutputStream sysOut = null;
+            BufferedOutputStream micOut = null;
+            long sysDataBytes = 0L;
+            long micDataBytes = 0L;
+            try {
+                if (sysStemFile != null) {
+                    sysOut = new BufferedOutputStream(new FileOutputStream(sysStemFile), 32768);
+                    sysOut.write(new byte[44]);
+                }
+                if (micStemFile != null) {
+                    micOut = new BufferedOutputStream(new FileOutputStream(micStemFile), 32768);
+                    micOut.write(new byte[44]);
+                }
+            } catch (Throwable ignored) {
+            }
+
             short[] intPcm = new short[2048];
             short[] micPcm = new short[2048];
             byte[] mixBytes = new byte[4096];
+            byte[] sysBytes = new byte[4096];
+            byte[] micBytes = new byte[4096];
             MediaCodec.BufferInfo aInfo = new MediaCodec.BufferInfo();
             long totalSamples = 0L;
 
@@ -503,13 +549,30 @@ public final class ScreenRecorderEngine {
                 if (count <= 0) continue;
                 if (paused.get()) continue;
 
+                float sysGain = sysAudioMuted.get() ? 0.0f : config.internalAudioGain;
+                float micGain = micMuted.get() ? 0.0f : config.micAudioGain;
+
                 for (int i = 0; i < count; i++) {
-                    float v = 0.0f;
-                    if (i < nInt) v += intPcm[i] * config.internalAudioGain;
-                    if (i < nMic) v += micPcm[i] * config.micAudioGain;
-                    int clamped = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(v)));
-                    mixBytes[i * 2] = (byte) (clamped & 0xFF);
-                    mixBytes[i * 2 + 1] = (byte) ((clamped >> 8) & 0xFF);
+                    float sVal = (i < nInt) ? (intPcm[i] * sysGain) : 0.0f;
+                    float mVal = (i < nMic) ? (micPcm[i] * micGain) : 0.0f;
+                    int sClamped = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(sVal)));
+                    int mClamped = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(mVal)));
+                    int mixClamped = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(sVal + mVal)));
+
+                    mixBytes[i * 2] = (byte) (mixClamped & 0xFF);
+                    mixBytes[i * 2 + 1] = (byte) ((mixClamped >> 8) & 0xFF);
+                    sysBytes[i * 2] = (byte) (sClamped & 0xFF);
+                    sysBytes[i * 2 + 1] = (byte) ((sClamped >> 8) & 0xFF);
+                    micBytes[i * 2] = (byte) (mClamped & 0xFF);
+                    micBytes[i * 2 + 1] = (byte) ((mClamped >> 8) & 0xFF);
+                }
+
+                int bytesLenWrite = count * 2;
+                if (sysOut != null) {
+                    try { sysOut.write(sysBytes, 0, bytesLenWrite); sysDataBytes += bytesLenWrite; } catch (Throwable ignored) {}
+                }
+                if (micOut != null) {
+                    try { micOut.write(micBytes, 0, bytesLenWrite); micDataBytes += bytesLenWrite; } catch (Throwable ignored) {}
                 }
 
                 int inIdx = audioCodec.dequeueInputBuffer(10_000L);
@@ -532,6 +595,8 @@ public final class ScreenRecorderEngine {
                 audioCodec.queueInputBuffer(endIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
             }
             drainCodec(audioCodec, aInfo, false, true);
+            finalizeWavStem(sysOut, sysStemFile, sysDataBytes, sampleRate, 2);
+            finalizeWavStem(micOut, micStemFile, micDataBytes, sampleRate, 2);
         } catch (Throwable ignored) {
             audioEnabled = false;
             tryStartMuxer();
@@ -544,6 +609,50 @@ public final class ScreenRecorderEngine {
                 try { micRec.stop(); } catch (Throwable ignored) {}
                 micRec.release();
             }
+        }
+    }
+
+    private static void finalizeWavStem(BufferedOutputStream out, File wavFile, long dataBytes, int sampleRate, int channels) {
+        if (out != null) {
+            try { out.flush(); out.close(); } catch (Throwable ignored) {}
+        }
+        if (wavFile == null || !wavFile.exists()) return;
+        if (dataBytes <= 0L) {
+            wavFile.delete();
+            return;
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(wavFile, "rw")) {
+            int byteRate = sampleRate * channels * 2;
+            long totalLen = dataBytes + 36L;
+            byte[] header = new byte[44];
+            header[0] = 'R'; header[1] = 'I'; header[2] = 'F'; header[3] = 'F';
+            header[4] = (byte) (totalLen & 0xFF);
+            header[5] = (byte) ((totalLen >> 8) & 0xFF);
+            header[6] = (byte) ((totalLen >> 16) & 0xFF);
+            header[7] = (byte) ((totalLen >> 24) & 0xFF);
+            header[8] = 'W'; header[9] = 'A'; header[10] = 'V'; header[11] = 'E';
+            header[12] = 'f'; header[13] = 'm'; header[14] = 't'; header[15] = ' ';
+            header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0;
+            header[20] = 1; header[21] = 0;
+            header[22] = (byte) channels; header[23] = 0;
+            header[24] = (byte) (sampleRate & 0xFF);
+            header[25] = (byte) ((sampleRate >> 8) & 0xFF);
+            header[26] = (byte) ((sampleRate >> 16) & 0xFF);
+            header[27] = (byte) ((sampleRate >> 24) & 0xFF);
+            header[28] = (byte) (byteRate & 0xFF);
+            header[29] = (byte) ((byteRate >> 8) & 0xFF);
+            header[30] = (byte) ((byteRate >> 16) & 0xFF);
+            header[31] = (byte) ((byteRate >> 24) & 0xFF);
+            header[32] = (byte) (channels * 2); header[33] = 0;
+            header[34] = 16; header[35] = 0;
+            header[36] = 'd'; header[37] = 'a'; header[38] = 't'; header[39] = 'a';
+            header[40] = (byte) (dataBytes & 0xFF);
+            header[41] = (byte) ((dataBytes >> 8) & 0xFF);
+            header[42] = (byte) ((dataBytes >> 16) & 0xFF);
+            header[43] = (byte) ((dataBytes >> 24) & 0xFF);
+            raf.seek(0);
+            raf.write(header);
+        } catch (Throwable ignored) {
         }
     }
 

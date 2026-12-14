@@ -4,6 +4,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
@@ -19,15 +20,14 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 public final class VideoEditorEngine {
 
@@ -37,14 +37,38 @@ public final class VideoEditorEngine {
         public final int height;
         public final int rotation;
         public final boolean hasAudio;
+        public final boolean hasSysStem;
+        public final boolean hasMicStem;
 
-        public VideoMeta(long durationMs, int width, int height, int rotation, boolean hasAudio) {
+        public VideoMeta(long durationMs, int width, int height, int rotation,
+                         boolean hasAudio, boolean hasSysStem, boolean hasMicStem) {
             this.durationMs = durationMs;
             this.width = width;
             this.height = height;
             this.rotation = rotation;
             this.hasAudio = hasAudio;
+            this.hasSysStem = hasSysStem;
+            this.hasMicStem = hasMicStem;
         }
+    }
+
+    public static final class EditSpec {
+        public long videoTrimStartMs = 0L;
+        public long videoTrimEndMs = 0L;
+        public boolean middleCutEnabled = false;
+        public long cutStartMs = 0L;
+        public long cutEndMs = 0L;
+        public int extraRotationDeg = 0;
+
+        public boolean sysMuted = false;
+        public float sysGain = 1.0f;
+        public long sysTrimStartMs = 0L;
+        public long sysTrimEndMs = 0L;
+
+        public boolean micMuted = false;
+        public float micGain = 1.0f;
+        public long micTrimStartMs = 0L;
+        public long micTrimEndMs = 0L;
     }
 
     public interface ExportCallback {
@@ -54,6 +78,16 @@ public final class VideoEditorEngine {
     }
 
     private VideoEditorEngine() {}
+
+    public static File getSysStemFile(File mp4) {
+        if (mp4 == null) return null;
+        return new File(mp4.getParentFile(), mp4.getName().replace(".mp4", "_sys.wav"));
+    }
+
+    public static File getMicStemFile(File mp4) {
+        if (mp4 == null) return null;
+        return new File(mp4.getParentFile(), mp4.getName().replace(".mp4", "_mic.wav"));
+    }
 
     public static VideoMeta probe(File file) {
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
@@ -65,12 +99,45 @@ public final class VideoEditorEngine {
             int rot = (int) parseLong(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION), 0L);
             String audio = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO);
             boolean hasAudio = "yes".equalsIgnoreCase(audio);
-            return new VideoMeta(Math.max(0L, dur), w, h, rot, hasAudio);
+            File sysF = getSysStemFile(file);
+            File micF = getMicStemFile(file);
+            boolean hasSys = sysF != null && sysF.exists() && sysF.length() > 128;
+            boolean hasMic = micF != null && micF.exists() && micF.length() > 128;
+            return new VideoMeta(Math.max(0L, dur), w, h, rot, hasAudio, hasSys, hasMic);
         } catch (Throwable t) {
-            return new VideoMeta(0L, 1080, 1920, 0, false);
+            return new VideoMeta(0L, 1080, 1920, 0, false, false, false);
         } finally {
             try { mmr.release(); } catch (Throwable ignored) {}
         }
+    }
+
+    public static float[] extractWaveform(File wavFile, int bars) {
+        int count = Math.max(8, Math.min(80, bars));
+        float[] out = new float[count];
+        if (wavFile == null || !wavFile.exists() || wavFile.length() <= 44) {
+            return out;
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(wavFile, "r")) {
+            long dataLen = wavFile.length() - 44L;
+            long step = Math.max(4L, dataLen / count);
+            byte[] chunk = new byte[1024];
+            for (int i = 0; i < count; i++) {
+                long pos = 44L + (i * step);
+                if (pos >= wavFile.length() - 2) break;
+                raf.seek(pos);
+                int read = raf.read(chunk, 0, (int) Math.min(chunk.length, wavFile.length() - pos));
+                if (read < 2) continue;
+                int peak = 0;
+                for (int b = 0; b + 1 < read; b += 2) {
+                    int sample = (chunk[b] & 0xFF) | (chunk[b + 1] << 8);
+                    int abs = Math.abs(sample);
+                    if (abs > peak) peak = abs;
+                }
+                out[i] = Math.min(1f, peak / 24000f);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     public static Bitmap extractSingleThumb(File file) {
@@ -138,12 +205,10 @@ public final class VideoEditorEngine {
         return marks;
     }
 
-    public static void trimAndExportAsync(
+    public static void exportMultiTrackAsync(
         Context context,
         File inputFile,
-        long startMs,
-        long endMs,
-        boolean muteAudio,
+        EditSpec spec,
         ExportCallback callback
     ) {
         Context appCtx = context.getApplicationContext();
@@ -156,11 +221,18 @@ public final class VideoEditorEngine {
                     callback.onError("Source clip not found");
                     return;
                 }
-                long safeStartMs = Math.max(0L, startMs);
-                long safeEndMs = Math.max(safeStartMs + 300L, endMs);
-                long startUs = safeStartMs * 1000L;
-                long endUs = safeEndMs * 1000L;
-                long totalUs = Math.max(1L, endUs - startUs);
+                VideoMeta meta = probe(inputFile);
+                long startMs = Math.max(0L, spec.videoTrimStartMs);
+                long endMs = Math.max(startMs + 300L, spec.videoTrimEndMs > 0 ? spec.videoTrimEndMs : meta.durationMs);
+
+                List<long[]> keptSegmentsMs = new ArrayList<>();
+                if (spec.middleCutEnabled && spec.cutStartMs > startMs + 150L && spec.cutEndMs < endMs - 150L
+                    && spec.cutEndMs > spec.cutStartMs + 200L) {
+                    keptSegmentsMs.add(new long[]{startMs, spec.cutStartMs});
+                    keptSegmentsMs.add(new long[]{spec.cutEndMs, endMs});
+                } else {
+                    keptSegmentsMs.add(new long[]{startMs, endMs});
+                }
 
                 String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
                 File outDir = inputFile.getParentFile();
@@ -170,82 +242,155 @@ public final class VideoEditorEngine {
                 }
                 outFile = new File(outDir, "PrismRec_Edit_" + ts + ".mp4");
 
+                File sysStem = getSysStemFile(inputFile);
+                File micStem = getMicStemFile(inputFile);
+                boolean hasDualStems = (sysStem != null && sysStem.exists() && sysStem.length() > 128)
+                    || (micStem != null && micStem.exists() && micStem.length() > 128);
+                boolean wantAnyAudio = !(spec.sysMuted && spec.micMuted);
+
                 extractor = new MediaExtractor();
                 extractor.setDataSource(inputFile.getAbsolutePath());
 
-                int trackCount = extractor.getTrackCount();
-                muxer = new MediaMuxer(outFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-
-                VideoMeta meta = probe(inputFile);
-                if (meta.rotation != 0) {
-                    try { muxer.setOrientationHint(meta.rotation); } catch (Throwable ignored) {}
-                }
-
-                Map<Integer, Integer> trackMap = new HashMap<>();
+                int videoSrcTrack = -1;
+                int audioSrcTrack = -1;
+                MediaFormat videoFormat = null;
+                MediaFormat embeddedAudioFormat = null;
                 int maxBufferSize = 256 * 1024;
-                for (int i = 0; i < trackCount; i++) {
-                    MediaFormat format = extractor.getTrackFormat(i);
-                    String mime = format.getString(MediaFormat.KEY_MIME);
+
+                for (int i = 0; i < extractor.getTrackCount(); i++) {
+                    MediaFormat f = extractor.getTrackFormat(i);
+                    String mime = f.getString(MediaFormat.KEY_MIME);
                     if (mime == null) continue;
-                    boolean isVideo = mime.startsWith("video/");
-                    boolean isAudio = mime.startsWith("audio/");
-                    if (isVideo || (isAudio && !muteAudio)) {
-                        extractor.selectTrack(i);
-                        int dstTrack = muxer.addTrack(format);
-                        trackMap.put(i, dstTrack);
-                        if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                            int sz = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE);
-                            if (sz > maxBufferSize) maxBufferSize = sz;
-                        }
+                    if (mime.startsWith("video/") && videoSrcTrack < 0) {
+                        videoSrcTrack = i;
+                        videoFormat = f;
+                    } else if (mime.startsWith("audio/") && audioSrcTrack < 0) {
+                        audioSrcTrack = i;
+                        embeddedAudioFormat = f;
+                    }
+                    if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        int sz = f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE);
+                        if (sz > maxBufferSize) maxBufferSize = sz;
                     }
                 }
 
-                if (trackMap.isEmpty()) {
-                    callback.onError("No playable tracks found in clip");
+                if (videoSrcTrack < 0 || videoFormat == null) {
+                    callback.onError("No video track found");
                     return;
                 }
 
+                muxer = new MediaMuxer(outFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                int finalRot = (meta.rotation + spec.extraRotationDeg) % 360;
+                if (finalRot != 0) {
+                    try { muxer.setOrientationHint(finalRot); } catch (Throwable ignored) {}
+                }
+
+                int dstVideoTrack = muxer.addTrack(videoFormat);
+                int dstAudioTrack = -1;
+                MediaCodec aacEncoder = null;
+
+                if (wantAnyAudio && hasDualStems) {
+                    MediaFormat aacFmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 48000, 2);
+                    aacFmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+                    aacFmt.setInteger(MediaFormat.KEY_BIT_RATE, 192_000);
+                    aacFmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384);
+                    aacEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+                    aacEncoder.configure(aacFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    aacEncoder.start();
+
+                    MediaFormat outAudioFmt = probeEncoderOutputFormat(aacEncoder);
+                    if (outAudioFmt != null) {
+                        dstAudioTrack = muxer.addTrack(outAudioFmt);
+                    }
+                } else if (wantAnyAudio && audioSrcTrack >= 0 && embeddedAudioFormat != null) {
+                    dstAudioTrack = muxer.addTrack(embeddedAudioFormat);
+                }
+
                 muxer.start();
-                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
 
                 ByteBuffer buffer = ByteBuffer.allocate(Math.min(maxBufferSize, 2 * 1024 * 1024));
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-                Map<Integer, Long> firstPtsByTrack = new HashMap<>();
-                long basePtsUs = -1L;
 
-                while (true) {
-                    info.offset = 0;
-                    info.size = extractor.readSampleData(buffer, 0);
-                    if (info.size < 0) break;
+                // 1. Copy spliced video track across keptSegmentsMs
+                extractor.selectTrack(videoSrcTrack);
+                long videoTimelineOffsetUs = 0L;
+                long totalKeptMs = 0L;
+                for (long[] seg : keptSegmentsMs) totalKeptMs += Math.max(1L, seg[1] - seg[0]);
 
-                    long sampleTimeUs = extractor.getSampleTime();
-                    if (sampleTimeUs > endUs) {
-                        break;
+                long processedMs = 0L;
+                for (long[] seg : keptSegmentsMs) {
+                    long segStartUs = seg[0] * 1000L;
+                    long segEndUs = seg[1] * 1000L;
+                    extractor.seekTo(segStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                    long segFirstPtsUs = -1L;
+                    long segLastPtsUs = segStartUs;
+
+                    while (true) {
+                        info.offset = 0;
+                        info.size = extractor.readSampleData(buffer, 0);
+                        if (info.size < 0) break;
+                        long sampleUs = extractor.getSampleTime();
+                        if (sampleUs > segEndUs) break;
+                        if (sampleUs >= 0) {
+                            if (segFirstPtsUs < 0L) segFirstPtsUs = sampleUs;
+                            long outPtsUs = videoTimelineOffsetUs + Math.max(0L, sampleUs - segFirstPtsUs);
+                            segLastPtsUs = sampleUs;
+                            info.presentationTimeUs = outPtsUs;
+                            int sf = extractor.getSampleFlags();
+                            info.flags = ((sf & MediaExtractor.SAMPLE_FLAG_SYNC) != 0)
+                                ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+                            muxer.writeSampleData(dstVideoTrack, buffer, info);
+                        }
+                        extractor.advance();
                     }
-
-                    int srcTrack = extractor.getSampleTrackIndex();
-                    Integer dstTrack = trackMap.get(srcTrack);
-                    if (dstTrack != null && sampleTimeUs >= 0) {
-                        if (basePtsUs < 0L) {
-                            basePtsUs = sampleTimeUs;
-                        }
-                        if (!firstPtsByTrack.containsKey(srcTrack)) {
-                            firstPtsByTrack.put(srcTrack, Math.max(basePtsUs, sampleTimeUs));
-                        }
-                        long relPts = Math.max(0L, sampleTimeUs - basePtsUs);
-                        info.presentationTimeUs = relPts;
-                        int sampleFlags = extractor.getSampleFlags();
-                        int codecFlags = 0;
-                        if ((sampleFlags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                            codecFlags |= MediaCodec.BUFFER_FLAG_KEY_FRAME;
-                        }
-                        info.flags = codecFlags;
-                        muxer.writeSampleData(dstTrack, buffer, info);
-
-                        float p = Math.max(0f, Math.min(1f, (sampleTimeUs - startUs) / (float) totalUs));
-                        callback.onProgress(p);
+                    if (segFirstPtsUs >= 0L) {
+                        videoTimelineOffsetUs += Math.max(33_333L, (segLastPtsUs - segFirstPtsUs) + 16_666L);
                     }
-                    extractor.advance();
+                    processedMs += Math.max(1L, seg[1] - seg[0]);
+                    callback.onProgress(0.55f * (processedMs / (float) Math.max(1L, totalKeptMs)));
+                }
+                extractor.unselectTrack(videoSrcTrack);
+
+                // 2. Audio Layer Export: Dual WAV Stem Remix OR Embedded Audio Splice
+                if (dstAudioTrack >= 0) {
+                    if (hasDualStems && aacEncoder != null) {
+                        encodeRemixedWavStems(
+                            sysStem, micStem, spec, keptSegmentsMs, aacEncoder, muxer, dstAudioTrack, callback);
+                    } else if (audioSrcTrack >= 0) {
+                        extractor.selectTrack(audioSrcTrack);
+                        long audioOffsetUs = 0L;
+                        for (long[] seg : keptSegmentsMs) {
+                            long segStartUs = seg[0] * 1000L;
+                            long segEndUs = seg[1] * 1000L;
+                            extractor.seekTo(segStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                            long segFirstUs = -1L;
+                            long segLastUs = segStartUs;
+                            while (true) {
+                                info.offset = 0;
+                                info.size = extractor.readSampleData(buffer, 0);
+                                if (info.size < 0) break;
+                                long sampleUs = extractor.getSampleTime();
+                                if (sampleUs > segEndUs) break;
+                                if (sampleUs >= segStartUs) {
+                                    if (segFirstUs < 0L) segFirstUs = sampleUs;
+                                    info.presentationTimeUs = audioOffsetUs + Math.max(0L, sampleUs - segFirstUs);
+                                    segLastUs = sampleUs;
+                                    info.flags = 0;
+                                    muxer.writeSampleData(dstAudioTrack, buffer, info);
+                                }
+                                extractor.advance();
+                            }
+                            if (segFirstUs >= 0L) {
+                                audioOffsetUs += Math.max(21_333L, (segLastUs - segFirstUs) + 21_333L);
+                            }
+                        }
+                        extractor.unselectTrack(audioSrcTrack);
+                    }
+                }
+
+                if (aacEncoder != null) {
+                    try { aacEncoder.stop(); } catch (Throwable ignored) {}
+                    try { aacEncoder.release(); } catch (Throwable ignored) {}
                 }
 
                 muxer.stop();
@@ -259,7 +404,7 @@ public final class VideoEditorEngine {
                 if (outFile != null && outFile.exists()) {
                     outFile.delete();
                 }
-                callback.onError(t.getClass().getSimpleName() + ": " + (t.getMessage() != null ? t.getMessage() : "Trim failed"));
+                callback.onError(t.getClass().getSimpleName() + ": " + (t.getMessage() != null ? t.getMessage() : "Export failed"));
             } finally {
                 if (muxer != null) {
                     try { muxer.stop(); } catch (Throwable ignored) {}
@@ -269,7 +414,159 @@ public final class VideoEditorEngine {
                     try { extractor.release(); } catch (Throwable ignored) {}
                 }
             }
-        }, "PrismRec-EditorExport").start();
+        }, "PrismRec-MultiTrackExport").start();
+    }
+
+    private static MediaFormat probeEncoderOutputFormat(MediaCodec aacEncoder) {
+        byte[] silence = new byte[4096];
+        MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
+        for (int tries = 0; tries < 10; tries++) {
+            int inIdx = aacEncoder.dequeueInputBuffer(20_000L);
+            if (inIdx >= 0) {
+                ByteBuffer inBuf = aacEncoder.getInputBuffer(inIdx);
+                if (inBuf != null) {
+                    inBuf.clear();
+                    inBuf.put(silence);
+                    aacEncoder.queueInputBuffer(inIdx, 0, silence.length, 0L, 0);
+                }
+            }
+            int outIdx = aacEncoder.dequeueOutputBuffer(bi, 20_000L);
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                return aacEncoder.getOutputFormat();
+            } else if (outIdx >= 0) {
+                aacEncoder.releaseOutputBuffer(outIdx, false);
+            }
+        }
+        return null;
+    }
+
+    private static void encodeRemixedWavStems(
+        File sysFile,
+        File micFile,
+        EditSpec spec,
+        List<long[]> keptSegmentsMs,
+        MediaCodec aacEncoder,
+        MediaMuxer muxer,
+        int dstAudioTrack,
+        ExportCallback callback
+    ) {
+        final int sampleRate = 48000;
+        final int channels = 2;
+        final int bytesPerMs = (sampleRate * channels * 2) / 1000;
+        RandomAccessFile sysRaf = null;
+        RandomAccessFile micRaf = null;
+        try {
+            if (sysFile != null && sysFile.exists() && sysFile.length() > 44) {
+                sysRaf = new RandomAccessFile(sysFile, "r");
+            }
+            if (micFile != null && micFile.exists() && micFile.length() > 44) {
+                micRaf = new RandomAccessFile(micFile, "r");
+            }
+
+            byte[] sysChunk = new byte[4096];
+            byte[] micChunk = new byte[4096];
+            byte[] mixChunk = new byte[4096];
+            MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
+            long totalOutSamples = 0L;
+
+            for (int segIdx = 0; segIdx < keptSegmentsMs.size(); segIdx++) {
+                long[] seg = keptSegmentsMs.get(segIdx);
+                long segStartMs = seg[0];
+                long segEndMs = seg[1];
+                long curMs = segStartMs;
+                long chunkMs = Math.max(1L, 4096L / bytesPerMs);
+
+                while (curMs < segEndMs) {
+                    long sliceMs = Math.min(chunkMs, segEndMs - curMs);
+                    int byteCount = (int) Math.min(4096L, (sliceMs * bytesPerMs) & ~3L);
+                    if (byteCount <= 0) break;
+
+                    boolean readSys = sysRaf != null && !spec.sysMuted
+                        && curMs >= spec.sysTrimStartMs
+                        && (spec.sysTrimEndMs <= 0 || curMs <= spec.sysTrimEndMs);
+                    boolean readMic = micRaf != null && !spec.micMuted
+                        && curMs >= spec.micTrimStartMs
+                        && (spec.micTrimEndMs <= 0 || curMs <= spec.micTrimEndMs);
+
+                    int nSys = 0;
+                    if (readSys) {
+                        long off = 44L + (curMs * bytesPerMs);
+                        if (off < sysRaf.length()) {
+                            sysRaf.seek(off);
+                            nSys = Math.max(0, sysRaf.read(sysChunk, 0, byteCount));
+                        }
+                    }
+                    int nMic = 0;
+                    if (readMic) {
+                        long off = 44L + (curMs * bytesPerMs);
+                        if (off < micRaf.length()) {
+                            micRaf.seek(off);
+                            nMic = Math.max(0, micRaf.read(micChunk, 0, byteCount));
+                        }
+                    }
+
+                    for (int b = 0; b + 1 < byteCount; b += 2) {
+                        float v = 0f;
+                        if (b + 1 < nSys) {
+                            short s = (short) ((sysChunk[b] & 0xFF) | (sysChunk[b + 1] << 8));
+                            v += s * spec.sysGain;
+                        }
+                        if (b + 1 < nMic) {
+                            short m = (short) ((micChunk[b] & 0xFF) | (micChunk[b + 1] << 8));
+                            v += m * spec.micGain;
+                        }
+                        int clamped = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(v)));
+                        mixChunk[b] = (byte) (clamped & 0xFF);
+                        mixChunk[b + 1] = (byte) ((clamped >> 8) & 0xFF);
+                    }
+
+                    int inIdx = aacEncoder.dequeueInputBuffer(20_000L);
+                    if (inIdx >= 0) {
+                        ByteBuffer inBuf = aacEncoder.getInputBuffer(inIdx);
+                        if (inBuf != null) {
+                            inBuf.clear();
+                            inBuf.put(mixChunk, 0, byteCount);
+                            long ptsUs = (totalOutSamples * 1_000_000L) / (sampleRate * (long) channels);
+                            totalOutSamples += (byteCount / 2);
+                            aacEncoder.queueInputBuffer(inIdx, 0, byteCount, ptsUs, 0);
+                        }
+                    }
+                    drainAacToMuxer(aacEncoder, bi, muxer, dstAudioTrack, false);
+                    curMs += sliceMs;
+                }
+                callback.onProgress(0.60f + 0.35f * ((segIdx + 1f) / keptSegmentsMs.size()));
+            }
+
+            int endIdx = aacEncoder.dequeueInputBuffer(20_000L);
+            if (endIdx >= 0) {
+                aacEncoder.queueInputBuffer(endIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+            }
+            drainAacToMuxer(aacEncoder, bi, muxer, dstAudioTrack, true);
+        } catch (Throwable ignored) {
+        } finally {
+            if (sysRaf != null) try { sysRaf.close(); } catch (Throwable ignored) {}
+            if (micRaf != null) try { micRaf.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void drainAacToMuxer(MediaCodec codec, MediaCodec.BufferInfo bi,
+                                        MediaMuxer muxer, int trackIdx, boolean eos) {
+        int loops = 0;
+        while (loops++ < 60) {
+            int outIdx = codec.dequeueOutputBuffer(bi, eos ? 10_000L : 0L);
+            if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                if (!eos) break;
+            } else if (outIdx >= 0) {
+                ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
+                if (outBuf != null && bi.size > 0 && (bi.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    outBuf.position(bi.offset);
+                    outBuf.limit(bi.offset + bi.size);
+                    muxer.writeSampleData(trackIdx, outBuf, bi);
+                }
+                codec.releaseOutputBuffer(outIdx, false);
+                if ((bi.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+            }
+        }
     }
 
     private static void exportToMediaStore(Context context, File file) {

@@ -54,6 +54,7 @@ public:
     void updateCursorSettings(const CursorSettings& s);
     void updateZoomSettings(const ZoomSettings& s);
     void updateCanvasSettings(const CanvasSettings& s);
+    void setPillEraseMask(bool enabled, float cx, float cy, float rx, float ry, float alpha);
 
     void onTouchDown(float nx, float ny);
     void onTouchMove(float nx, float ny);
@@ -119,6 +120,12 @@ private:
     float touchDownX_ = 0.5f;
     float touchDownY_ = 0.5f;
     bool isDraggingGesture_ = false;
+    bool pillEraseEnabled_ = false;
+    float pillCx_ = 0.5f;
+    float pillCy_ = 0.5f;
+    float pillRx_ = 0.04f;
+    float pillRy_ = 0.02f;
+    float pillAlpha_ = 0.42f;
 };
 
 }

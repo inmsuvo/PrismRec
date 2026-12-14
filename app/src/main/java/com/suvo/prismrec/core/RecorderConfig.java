@@ -24,6 +24,15 @@ public final class RecorderConfig {
     public static final int TOUCH_MODE_SHIZUKU = 1;
     public static final int TOUCH_MODE_ACCESSIBILITY = 2;
 
+    public static final int PILL_MODE_STANDARD = 0;
+    public static final int PILL_MODE_GHOST_ERASE = 1;
+    public static final int PILL_MODE_STEALTH = 2;
+
+    public static final int PILL_ICON_DOT = 0;
+    public static final int PILL_ICON_APP_LOGO = 1;
+    public static final int PILL_ICON_RING = 2;
+    public static final int PILL_ICON_CUSTOM = 3;
+
     public int resolutionPreset = RESOLUTION_1080P;
     public int fps = 60;
     public int bitrateMbps = 18;
@@ -59,8 +68,18 @@ public final class RecorderConfig {
 
     public boolean autoBlurPasswords = true;
     public boolean showFloatingControls = true;
-    public boolean hidePillDuringRecording = false;
-    public float floatingPillOpacity = 0.45f;
+    public int pillVisibilityMode = PILL_MODE_STANDARD;
+    public int pillIconStyle = PILL_ICON_DOT;
+    public String customPillIconPath = "";
+    public int pillSizeDp = 46;
+    public float floatingPillOpacity = 0.50f;
+    public boolean pillShowDraw = true;
+    public boolean pillShowMicMute = true;
+    public boolean pillShowSysMute = true;
+    public boolean pillShowZoom = true;
+    public boolean pillShowBookmark = false;
+    public boolean pillShowPause = true;
+
     public boolean saveTelemetrySidecar = true;
 
     public boolean studioCanvasEnabled = false;
@@ -100,8 +119,17 @@ public final class RecorderConfig {
         c.laserFadeSec = this.laserFadeSec;
         c.autoBlurPasswords = this.autoBlurPasswords;
         c.showFloatingControls = this.showFloatingControls;
-        c.hidePillDuringRecording = this.hidePillDuringRecording;
+        c.pillVisibilityMode = this.pillVisibilityMode;
+        c.pillIconStyle = this.pillIconStyle;
+        c.customPillIconPath = this.customPillIconPath;
+        c.pillSizeDp = this.pillSizeDp;
         c.floatingPillOpacity = this.floatingPillOpacity;
+        c.pillShowDraw = this.pillShowDraw;
+        c.pillShowMicMute = this.pillShowMicMute;
+        c.pillShowSysMute = this.pillShowSysMute;
+        c.pillShowZoom = this.pillShowZoom;
+        c.pillShowBookmark = this.pillShowBookmark;
+        c.pillShowPause = this.pillShowPause;
         c.saveTelemetrySidecar = this.saveTelemetrySidecar;
         c.studioCanvasEnabled = this.studioCanvasEnabled;
         c.studioCanvasPadding = this.studioCanvasPadding;
@@ -123,8 +151,7 @@ public final class RecorderConfig {
         c.autoZoomScale = 1.65f;
         c.autoZoomIdleResetSec = 1.8f;
         c.liveDrawEnabled = true;
-        c.studioCanvasEnabled = true;
-        c.studioCanvasTheme = 0;
+        c.studioCanvasEnabled = false;
         return c;
     }
 

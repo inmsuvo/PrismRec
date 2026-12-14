@@ -2,6 +2,7 @@ package com.suvo.prismrec.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,10 +10,12 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,28 +24,38 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suvo.prismrec.core.RecorderConfig
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
     config: RecorderConfig,
-    onConfigChange: (RecorderConfig) -> Unit
+    onConfigChange: (RecorderConfig) -> Unit,
+    onPickCustomPillLogo: () -> Unit
 ) {
-    val tabs = listOf("Video & Audio", "Cursor Studio", "Auto-Zoom", "Draw & Privacy", "Studio Canvas")
+    val tabs = listOf("Video & Audio", "Pill Studio", "Cursor Studio", "Auto-Zoom", "Draw & Privacy", "Studio Canvas")
     var selectedTab by remember { mutableIntStateOf(0) }
 
     Column(
@@ -157,7 +170,7 @@ fun SettingsScreen(
                         }
                         item {
                             PrismPanel {
-                                PrismSectionTitle("Audio Mixer", "Dual-channel internal + microphone capture")
+                                PrismSectionTitle("Audio Mixer", "Dual-channel capture + separate WAV stems for editor")
                                 PrismToggleRow(
                                     title = "Internal System Audio",
                                     subtitle = "Capture app & game sound (Android 10+)",
@@ -180,7 +193,7 @@ fun SettingsScreen(
                                 PrismDivider()
                                 PrismToggleRow(
                                     title = "Microphone Audio",
-                                    subtitle = "Mix voiceover directly into AAC stream",
+                                    subtitle = "Saved as independent layer + mixed into MP4",
                                     checked = config.recordMicAudio,
                                     onCheckedChange = { onConfigChange(config.copy().apply { recordMicAudio = it }) }
                                 )
@@ -202,6 +215,206 @@ fun SettingsScreen(
                     }
 
                     1 -> {
+                        item {
+                            PrismPanel {
+                                PrismSectionTitle("Floating Pill Visibility", "Control how the edge bubble behaves during capture")
+                                PrismToggleRow(
+                                    title = "Show Floating Pill",
+                                    subtitle = "Edge-anchored bubble with spring physics",
+                                    checked = config.showFloatingControls,
+                                    onCheckedChange = { onConfigChange(config.copy().apply { showFloatingControls = it }) }
+                                )
+                                AnimatedVisibility(
+                                    visible = config.showFloatingControls,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut()
+                                ) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            PrismOptionChip(
+                                                label = "Standard",
+                                                selected = config.pillVisibilityMode == RecorderConfig.PILL_MODE_STANDARD,
+                                                onClick = { onConfigChange(config.copy().apply { pillVisibilityMode = RecorderConfig.PILL_MODE_STANDARD }) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            PrismOptionChip(
+                                                label = "Ghost Erase",
+                                                selected = config.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE,
+                                                onClick = { onConfigChange(config.copy().apply { pillVisibilityMode = RecorderConfig.PILL_MODE_GHOST_ERASE }) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            PrismOptionChip(
+                                                label = "Stealth",
+                                                selected = config.pillVisibilityMode == RecorderConfig.PILL_MODE_STEALTH,
+                                                onClick = { onConfigChange(config.copy().apply { pillVisibilityMode = RecorderConfig.PILL_MODE_STEALTH }) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        val modeHint = when (config.pillVisibilityMode) {
+                                            RecorderConfig.PILL_MODE_GHOST_ERASE ->
+                                                "Beta: Bubble stays visible to you at 42% alpha, while the C++ OpenGL shader mathematically reverse-blends it out of the recorded video."
+                                            RecorderConfig.PILL_MODE_STEALTH ->
+                                                "No floating bubble on screen at all—recording is 100% clean. Control Pause & Stop from the Notification bar."
+                                            else ->
+                                                "Visible on screen and in recording. Anchors smoothly to whichever side you park it on."
+                                        }
+                                        Text(
+                                            text = modeHint,
+                                            color = PrismTokens.TextSecondary,
+                                            fontFamily = PrismFonts.Body,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (config.showFloatingControls && config.pillVisibilityMode != RecorderConfig.PILL_MODE_STEALTH) {
+                            item {
+                                PrismPanel {
+                                    PrismSectionTitle("Bubble Icon & Appearance", "Pick a built-in look or upload your own logo")
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        PrismOptionChip(
+                                            label = "Rec Dot",
+                                            selected = config.pillIconStyle == RecorderConfig.PILL_ICON_DOT,
+                                            onClick = { onConfigChange(config.copy().apply { pillIconStyle = RecorderConfig.PILL_ICON_DOT }) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        PrismOptionChip(
+                                            label = "App Logo",
+                                            selected = config.pillIconStyle == RecorderConfig.PILL_ICON_APP_LOGO,
+                                            onClick = { onConfigChange(config.copy().apply { pillIconStyle = RecorderConfig.PILL_ICON_APP_LOGO }) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        PrismOptionChip(
+                                            label = "Pulse Ring",
+                                            selected = config.pillIconStyle == RecorderConfig.PILL_ICON_RING,
+                                            onClick = { onConfigChange(config.copy().apply { pillIconStyle = RecorderConfig.PILL_ICON_RING }) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        PrismOptionChip(
+                                            label = "Custom Logo",
+                                            selected = config.pillIconStyle == RecorderConfig.PILL_ICON_CUSTOM,
+                                            onClick = {
+                                                if (config.customPillIconPath.isNotEmpty() && File(config.customPillIconPath).exists()) {
+                                                    onConfigChange(config.copy().apply { pillIconStyle = RecorderConfig.PILL_ICON_CUSTOM })
+                                                } else {
+                                                    onPickCustomPillLogo()
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    val hasCustom = config.customPillIconPath.isNotEmpty() && File(config.customPillIconPath).exists()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(PrismTokens.SurfaceElevated)
+                                            .border(1.dp, PrismTokens.Border, RoundedCornerShape(10.dp))
+                                            .clickable { onPickCustomPillLogo() }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Image,
+                                            contentDescription = "Pick custom logo",
+                                            tint = PrismTokens.Amber,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (hasCustom) "Change Custom Logo" else "Pick Custom Logo from Gallery",
+                                                color = PrismTokens.TextPrimary,
+                                                fontFamily = PrismFonts.Body,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = if (hasCustom) "Custom PNG loaded (cropped to circle)" else "PNG / JPG — cropped cleanly inside bubble",
+                                                color = PrismTokens.TextSecondary,
+                                                fontFamily = PrismFonts.Body,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+
+                                    PrismDivider()
+                                    PrismSliderRow(
+                                        title = "Bubble Size",
+                                        valueLabel = "${config.pillSizeDp} dp",
+                                        value = config.pillSizeDp.toFloat(),
+                                        range = 40f..60f,
+                                        onValueChange = { onConfigChange(config.copy().apply { pillSizeDp = it.roundToInt() }) }
+                                    )
+                                    if (config.pillVisibilityMode == RecorderConfig.PILL_MODE_STANDARD) {
+                                        PrismSliderRow(
+                                            title = "Idle Bubble Opacity",
+                                            valueLabel = "${(config.floatingPillOpacity * 100).roundToInt()}%",
+                                            value = config.floatingPillOpacity,
+                                            range = 0.25f..0.95f,
+                                            onValueChange = { onConfigChange(config.copy().apply { floatingPillOpacity = it }) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            item {
+                                PrismPanel {
+                                    PrismSectionTitle(
+                                        "Pill Action Items",
+                                        "Choose buttons shown when expanded (Stop is always kept)"
+                                    )
+                                    PrismToggleRow(
+                                        title = "Live Draw & Blur",
+                                        subtitle = "Opens compact 2-row annotation & privacy blur dock",
+                                        checked = config.pillShowDraw,
+                                        onCheckedChange = { onConfigChange(config.copy().apply { pillShowDraw = it }) }
+                                    )
+                                    PrismToggleRow(
+                                        title = "Microphone Mute",
+                                        subtitle = "Mute or unmute mic live during recording",
+                                        checked = config.pillShowMicMute,
+                                        onCheckedChange = { onConfigChange(config.copy().apply { pillShowMicMute = it }) }
+                                    )
+                                    PrismToggleRow(
+                                        title = "System Audio Mute",
+                                        subtitle = "Mute or unmute device/app audio live",
+                                        checked = config.pillShowSysMute,
+                                        onCheckedChange = { onConfigChange(config.copy().apply { pillShowSysMute = it }) }
+                                    )
+                                    PrismToggleRow(
+                                        title = "Manual Focus Zoom",
+                                        subtitle = "Zoom in/out on current cursor position",
+                                        checked = config.pillShowZoom,
+                                        onCheckedChange = { onConfigChange(config.copy().apply { pillShowZoom = it }) }
+                                    )
+                                    PrismToggleRow(
+                                        title = "Chapter Bookmark",
+                                        subtitle = "Drop a timestamp marker for the editor",
+                                        checked = config.pillShowBookmark,
+                                        onCheckedChange = { onConfigChange(config.copy().apply { pillShowBookmark = it }) }
+                                    )
+                                    PrismToggleRow(
+                                        title = "Pause / Resume",
+                                        subtitle = "Pause capture without ending the clip",
+                                        checked = config.pillShowPause,
+                                        onCheckedChange = { onConfigChange(config.copy().apply { pillShowPause = it }) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    2 -> {
                         item {
                             PrismPanel {
                                 PrismSectionTitle(
@@ -320,7 +533,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    2 -> {
+                    3 -> {
                         item {
                             PrismPanel {
                                 PrismSectionTitle("Smart Auto-Focus Zoom", "Zooms on taps, auto-resets on scroll or idle")
@@ -381,13 +594,13 @@ fun SettingsScreen(
                         }
                     }
 
-                    3 -> {
+                    4 -> {
                         item {
                             PrismPanel {
-                                PrismSectionTitle("Live Draw & Annotations", "Real-time GPU strokes from floating toolbar")
+                                PrismSectionTitle("Live Draw & Annotations", "Real-time strokes + privacy blur from compact 2-row dock")
                                 PrismToggleRow(
                                     title = "Enable Live Draw Tools",
-                                    subtitle = "Show Draw & Privacy Blur buttons on floating pill",
+                                    subtitle = "Draw pen, highlighter, arrow, rect, laser & blur boxes",
                                     checked = config.liveDrawEnabled,
                                     onCheckedChange = { onConfigChange(config.copy().apply { liveDrawEnabled = it }) }
                                 )
@@ -445,7 +658,7 @@ fun SettingsScreen(
                         }
                         item {
                             PrismPanel {
-                                PrismSectionTitle("Privacy & Controls", "Floating pill, password shield & telemetry")
+                                PrismSectionTitle("Privacy & Telemetry", "Password shield & chapter markers")
                                 PrismToggleRow(
                                     title = "Auto-Blur Password Fields",
                                     subtitle = "Pixelate password inputs via Accessibility",
@@ -453,33 +666,8 @@ fun SettingsScreen(
                                     onCheckedChange = { onConfigChange(config.copy().apply { autoBlurPasswords = it }) }
                                 )
                                 PrismToggleRow(
-                                    title = "Hide Pill in Recording (Stealth)",
-                                    subtitle = "Keeps video 100% clean; control via Notification bar",
-                                    checked = config.hidePillDuringRecording,
-                                    onCheckedChange = { onConfigChange(config.copy().apply { hidePillDuringRecording = it }) }
-                                )
-                                PrismToggleRow(
-                                    title = "Show Floating Controls",
-                                    subtitle = "Compact edge bubble that expands into icons",
-                                    checked = config.showFloatingControls,
-                                    onCheckedChange = { onConfigChange(config.copy().apply { showFloatingControls = it }) }
-                                )
-                                AnimatedVisibility(
-                                    visible = config.showFloatingControls && !config.hidePillDuringRecording,
-                                    enter = expandVertically() + fadeIn(),
-                                    exit = shrinkVertically() + fadeOut()
-                                ) {
-                                    PrismSliderRow(
-                                        title = "Idle Bubble Opacity",
-                                        valueLabel = "${(config.floatingPillOpacity * 100).roundToInt()}%",
-                                        value = config.floatingPillOpacity,
-                                        range = 0.22f..0.95f,
-                                        onValueChange = { onConfigChange(config.copy().apply { floatingPillOpacity = it }) }
-                                    )
-                                }
-                                PrismToggleRow(
                                     title = "Save Telemetry Sidecar JSON",
-                                    subtitle = "Store touch, zoom & bookmark timestamps",
+                                    subtitle = "Store touch, zoom & bookmark timestamps for editor",
                                     checked = config.saveTelemetrySidecar,
                                     onCheckedChange = { onConfigChange(config.copy().apply { saveTelemetrySidecar = it }) }
                                 )
@@ -487,13 +675,13 @@ fun SettingsScreen(
                         }
                     }
 
-                    4 -> {
+                    5 -> {
                         item {
                             PrismPanel {
-                                PrismSectionTitle("Studio Canvas Frame", "Rounded screen frame over gradient backdrop")
+                                PrismSectionTitle("Studio Canvas Frame", "Optional rounded frame over gradient backdrop (OFF by default)")
                                 PrismToggleRow(
                                     title = "Enable Studio Canvas",
-                                    subtitle = "Adds padding, rounded corners & drop shadow",
+                                    subtitle = "Adds padding, rounded corners & drop shadow around screen",
                                     checked = config.studioCanvasEnabled,
                                     onCheckedChange = { onConfigChange(config.copy().apply { studioCanvasEnabled = it }) }
                                 )

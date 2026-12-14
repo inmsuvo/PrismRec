@@ -4,6 +4,9 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
@@ -11,6 +14,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
@@ -25,8 +29,12 @@ import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 
+import com.suvo.prismrec.R;
+
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -36,6 +44,8 @@ public final class FloatingOverlayController {
     public interface Actions {
         void onTogglePause();
         void onToggleZoom();
+        boolean onToggleMicMute();
+        boolean onToggleSysMute();
         void onBookmark();
         void onStop();
         void onPillVisibilityChanged(boolean visible);
@@ -43,45 +53,33 @@ public final class FloatingOverlayController {
         RecorderConfig getConfig();
     }
 
-    private static final int ICON_RECORD_DOT = 0;
-    private static final int ICON_DRAW = 1;
-    private static final int ICON_BLUR = 2;
-    private static final int ICON_ZOOM = 3;
-    private static final int ICON_BOOKMARK = 4;
-    private static final int ICON_PAUSE = 5;
-    private static final int ICON_PLAY = 6;
-    private static final int ICON_HIDE = 7;
-    private static final int ICON_STOP = 8;
-    private static final int ICON_COLLAPSE = 9;
-    private static final int ICON_TOOL_PEN = 10;
-    private static final int ICON_TOOL_HIGHLIGHT = 11;
-    private static final int ICON_TOOL_ARROW = 12;
-    private static final int ICON_TOOL_BOX = 13;
-    private static final int ICON_TOOL_LASER = 14;
-    private static final int ICON_UNDO = 15;
-    private static final int ICON_CLEAR = 16;
-    private static final int ICON_DONE = 17;
-
     private final Context context;
     private final WindowManager windowManager;
     private final Actions actions;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private FrameLayout pillContainer;
-    private IconGlyphView bubbleView;
+    private FrameLayout bubbleRoot;
+    private ImageView bubbleIconView;
+    private View pulseRingView;
     private LinearLayout expandedBar;
     private WindowManager.LayoutParams pillParams;
 
-    private IconGlyphView drawBtn;
-    private IconGlyphView blurBtn;
-    private IconGlyphView zoomBtn;
-    private IconGlyphView pauseBtn;
+    private ImageView drawBtn;
+    private ImageView micBtn;
+    private ImageView sysBtn;
+    private ImageView zoomBtn;
+    private ImageView pauseBtn;
 
     private boolean pillVisible = false;
     private boolean expanded = false;
+    private boolean anchoredRight = true;
     private boolean pausedState = false;
     private boolean zoomState = false;
-    private float idleOpacity = 0.45f;
+    private boolean micMutedState = false;
+    private boolean sysMutedState = false;
+    private float idleOpacity = 0.50f;
+    private int bubbleSizePx;
 
     private FrameLayout drawOverlayRoot;
     private LiveDrawCanvasView liveDrawCanvas;
@@ -89,9 +87,9 @@ public final class FloatingOverlayController {
     private boolean blurBoxMode = false;
     private int activeTool = RecorderConfig.TOOL_PEN;
     private int activeColorArgb = 0xFFFF521B;
+    private float activeStrokeWidth = 8.0f;
 
     private ValueAnimator pulseAnimator;
-    private float pulseFactor = 1.0f;
 
     private final Runnable autoCollapseRunnable = () -> {
         if (expanded && !drawModeActive) {
@@ -101,7 +99,10 @@ public final class FloatingOverlayController {
 
     private final Runnable autoDimRunnable = () -> {
         if (!expanded && pillContainer != null) {
-            pillContainer.animate().alpha(idleOpacity).setDuration(350).start();
+            RecorderConfig cfg = actions.getConfig();
+            float targetAlpha = (cfg.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE)
+                ? 1.0f : idleOpacity;
+            pillContainer.animate().alpha(targetAlpha).setDuration(300).start();
         }
     };
 
@@ -118,7 +119,7 @@ public final class FloatingOverlayController {
     public void show() {
         if (!Settings.canDrawOverlays(context)) return;
         RecorderConfig cfg = actions.getConfig();
-        if (!cfg.showFloatingControls || cfg.hidePillDuringRecording) {
+        if (!cfg.showFloatingControls || cfg.pillVisibilityMode == RecorderConfig.PILL_MODE_STEALTH) {
             actions.onPillVisibilityChanged(false);
             return;
         }
@@ -131,6 +132,7 @@ public final class FloatingOverlayController {
             pillVisible = true;
             pillContainer.setVisibility(View.VISIBLE);
             pillContainer.setAlpha(1f);
+            updateGhostShaderMask();
             scheduleAutoDim();
             actions.onPillVisibilityChanged(true);
             return;
@@ -139,28 +141,22 @@ public final class FloatingOverlayController {
         RecorderConfig cfg = actions.getConfig();
         activeTool = cfg.defaultDrawTool;
         activeColorArgb = cfg.drawColorArgb;
-        idleOpacity = Math.max(0.22f, Math.min(0.95f, cfg.floatingPillOpacity));
+        activeStrokeWidth = cfg.drawStrokeWidthPx;
+        idleOpacity = Math.max(0.25f, Math.min(0.95f, cfg.floatingPillOpacity));
+        bubbleSizePx = dp(Math.max(40, Math.min(60, cfg.pillSizeDp)));
 
         pillContainer = new FrameLayout(context);
         pillContainer.setClipChildren(false);
         pillContainer.setClipToPadding(false);
 
-        bubbleView = new IconGlyphView(context, ICON_RECORD_DOT, Color.parseColor("#FF521B"));
-        GradientDrawable bubbleBg = new GradientDrawable();
-        bubbleBg.setShape(GradientDrawable.OVAL);
-        bubbleBg.setColor(Color.parseColor("#E6161614"));
-        bubbleBg.setStroke(dp(1.5f), Color.parseColor("#40FFFFFF"));
-        bubbleView.setBackground(bubbleBg);
-        bubbleView.setElevation(dp(6));
-        int bubbleSize = dp(46);
-        FrameLayout.LayoutParams bubbleLp = new FrameLayout.LayoutParams(bubbleSize, bubbleSize);
-        pillContainer.addView(bubbleView, bubbleLp);
+        bubbleRoot = buildCollapsedBubble(cfg);
+        pillContainer.addView(bubbleRoot, new FrameLayout.LayoutParams(bubbleSizePx, bubbleSizePx));
 
         expandedBar = buildExpandedToolbar(cfg);
         expandedBar.setVisibility(View.GONE);
         expandedBar.setAlpha(0f);
-        expandedBar.setScaleX(0.82f);
-        expandedBar.setScaleY(0.82f);
+        expandedBar.setScaleX(0.84f);
+        expandedBar.setScaleY(0.84f);
         pillContainer.addView(expandedBar, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
 
@@ -177,15 +173,19 @@ public final class FloatingOverlayController {
         );
         pillParams.gravity = Gravity.TOP | Gravity.START;
         DisplayMetrics dm = getRealMetrics();
-        pillParams.x = dm.widthPixels - bubbleSize - dp(12);
+        anchoredRight = true;
+        pillParams.x = dm.widthPixels - bubbleSizePx - dp(10);
         pillParams.y = Math.round(dm.heightPixels * 0.28f);
 
-        attachBubbleDragAndTap(bubbleView);
+        attachBubbleDragAndTap(bubbleRoot);
 
         try {
             windowManager.addView(pillContainer, pillParams);
             pillVisible = true;
-            startPulseAnimation();
+            if (cfg.pillVisibilityMode != RecorderConfig.PILL_MODE_GHOST_ERASE) {
+                startPulseAnimation();
+            }
+            updateGhostShaderMask();
             scheduleAutoDim();
             actions.onPillVisibilityChanged(true);
         } catch (Throwable ignored) {
@@ -195,36 +195,74 @@ public final class FloatingOverlayController {
         }
     }
 
-    public void hidePillForCleanRecording() {
-        setExpanded(false);
-        if (pillContainer != null) {
-            pillContainer.animate()
-                .alpha(0f)
-                .scaleX(0.6f)
-                .scaleY(0.6f)
-                .setDuration(180)
-                .setListener(new AnimatorListenerAdapter() {
-                    @Override
-                    public void onAnimationEnd(Animator animation) {
-                        if (pillContainer != null) {
-                            pillContainer.setVisibility(View.GONE);
-                            pillContainer.setScaleX(1f);
-                            pillContainer.setScaleY(1f);
-                        }
-                    }
-                })
-                .start();
-        }
-        pillVisible = false;
-        actions.onPillVisibilityChanged(false);
-    }
+    private FrameLayout buildCollapsedBubble(RecorderConfig cfg) {
+        FrameLayout root = new FrameLayout(context);
+        boolean ghostMode = cfg.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE;
 
-    public void togglePillVisibility() {
-        if (pillVisible) {
-            hidePillForCleanRecording();
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        if (ghostMode) {
+            bg.setColor(Color.argb(107, 24, 24, 22));
+            bg.setStroke(0, Color.TRANSPARENT);
         } else {
-            showPillWindow();
+            bg.setColor(Color.parseColor("#E8161614"));
+            bg.setStroke(dp(1.5f), Color.parseColor("#44FFFFFF"));
         }
+        root.setBackground(bg);
+        root.setElevation(ghostMode ? 0f : dp(6));
+
+        if (!ghostMode && cfg.pillIconStyle == RecorderConfig.PILL_ICON_DOT) {
+            pulseRingView = new View(context);
+            GradientDrawable ring = new GradientDrawable();
+            ring.setShape(GradientDrawable.OVAL);
+            ring.setColor(Color.TRANSPARENT);
+            ring.setStroke(dp(2), Color.parseColor("#88FF521B"));
+            pulseRingView.setBackground(ring);
+            int ringSz = Math.round(bubbleSizePx * 0.56f);
+            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(ringSz, ringSz, Gravity.CENTER);
+            root.addView(pulseRingView, rlp);
+
+            View dot = new View(context);
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(Color.parseColor("#FF521B"));
+            dot.setBackground(dotBg);
+            int dotSz = Math.round(bubbleSizePx * 0.30f);
+            root.addView(dot, new FrameLayout.LayoutParams(dotSz, dotSz, Gravity.CENTER));
+        } else if (!ghostMode && cfg.pillIconStyle == RecorderConfig.PILL_ICON_CUSTOM
+            && cfg.customPillIconPath != null && !cfg.customPillIconPath.isEmpty()
+            && new File(cfg.customPillIconPath).exists()) {
+            bubbleIconView = new ImageView(context);
+            Bitmap bmp = loadCircularBitmap(cfg.customPillIconPath, bubbleSizePx);
+            if (bmp != null) {
+                bubbleIconView.setImageBitmap(bmp);
+            } else {
+                bubbleIconView.setImageResource(R.drawable.ic_notif_record);
+            }
+            bubbleIconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            int pad = dp(3);
+            bubbleIconView.setPadding(pad, pad, pad, pad);
+            root.addView(bubbleIconView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        } else if (!ghostMode && cfg.pillIconStyle == RecorderConfig.PILL_ICON_APP_LOGO) {
+            bubbleIconView = new ImageView(context);
+            bubbleIconView.setImageResource(R.drawable.ic_launcher_foreground);
+            bubbleIconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            int pad = dp(4);
+            bubbleIconView.setPadding(pad, pad, pad, pad);
+            root.addView(bubbleIconView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        } else if (!ghostMode && cfg.pillIconStyle == RecorderConfig.PILL_ICON_RING) {
+            View ring = new View(context);
+            GradientDrawable rg = new GradientDrawable();
+            rg.setShape(GradientDrawable.OVAL);
+            rg.setColor(Color.TRANSPARENT);
+            rg.setStroke(dp(2.5f), Color.parseColor("#FF521B"));
+            ring.setBackground(rg);
+            int sz = Math.round(bubbleSizePx * 0.44f);
+            root.addView(ring, new FrameLayout.LayoutParams(sz, sz, Gravity.CENTER));
+        }
+        return root;
     }
 
     private LinearLayout buildExpandedToolbar(RecorderConfig cfg) {
@@ -234,80 +272,111 @@ public final class FloatingOverlayController {
         bar.setPadding(dp(8), dp(6), dp(8), dp(6));
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#F0181816"));
+        bg.setColor(Color.parseColor("#F2181816"));
         bg.setCornerRadius(dp(26));
-        bg.setStroke(dp(1), Color.parseColor("#38FFFFFF"));
+        bg.setStroke(dp(1), Color.parseColor("#3DFFFFFF"));
         bar.setBackground(bg);
         bar.setElevation(dp(8));
 
-        if (cfg.liveDrawEnabled) {
-            drawBtn = makeToolbarIcon(ICON_DRAW, Color.parseColor("#F4F2EC"), false);
+        if (cfg.liveDrawEnabled && cfg.pillShowDraw) {
+            drawBtn = makeVectorIconBtn(R.drawable.ic_pill_draw, Color.parseColor("#F4F2EC"), false);
             drawBtn.setOnClickListener(v -> {
-                toggleDrawMode(false);
                 setExpanded(false);
+                openDrawOverlay();
             });
             bar.addView(drawBtn);
-
-            blurBtn = makeToolbarIcon(ICON_BLUR, Color.parseColor("#E5A00D"), false);
-            blurBtn.setOnClickListener(v -> {
-                toggleDrawMode(true);
-                setExpanded(false);
-            });
-            bar.addView(blurBtn);
         }
 
-        zoomBtn = makeToolbarIcon(ICON_ZOOM, Color.parseColor("#F4F2EC"), false);
-        zoomBtn.setOnClickListener(v -> {
-            zoomState = !zoomState;
-            zoomBtn.setTintColor(zoomState ? Color.parseColor("#E5A00D") : Color.parseColor("#F4F2EC"));
-            actions.onToggleZoom();
-            scheduleAutoCollapse();
-        });
-        bar.addView(zoomBtn);
+        if (cfg.pillShowMicMute) {
+            micBtn = makeVectorIconBtn(R.drawable.ic_pill_mic_on, Color.parseColor("#F4F2EC"), false);
+            micBtn.setOnClickListener(v -> {
+                micMutedState = actions.onToggleMicMute();
+                micBtn.setImageResource(micMutedState ? R.drawable.ic_pill_mic_off : R.drawable.ic_pill_mic_on);
+                micBtn.setColorFilter(micMutedState ? Color.parseColor("#FF521B") : Color.parseColor("#F4F2EC"));
+                scheduleAutoCollapse();
+            });
+            bar.addView(micBtn);
+        }
 
-        IconGlyphView markBtn = makeToolbarIcon(ICON_BOOKMARK, Color.parseColor("#F4F2EC"), false);
-        markBtn.setOnClickListener(v -> {
-            actions.onBookmark();
-            markBtn.setTintColor(Color.parseColor("#34C77B"));
-            mainHandler.postDelayed(() -> markBtn.setTintColor(Color.parseColor("#F4F2EC")), 450);
-            scheduleAutoCollapse();
-        });
-        bar.addView(markBtn);
+        if (cfg.pillShowSysMute) {
+            sysBtn = makeVectorIconBtn(R.drawable.ic_pill_sys_on, Color.parseColor("#F4F2EC"), false);
+            sysBtn.setOnClickListener(v -> {
+                sysMutedState = actions.onToggleSysMute();
+                sysBtn.setImageResource(sysMutedState ? R.drawable.ic_pill_sys_off : R.drawable.ic_pill_sys_on);
+                sysBtn.setColorFilter(sysMutedState ? Color.parseColor("#FF521B") : Color.parseColor("#F4F2EC"));
+                scheduleAutoCollapse();
+            });
+            bar.addView(sysBtn);
+        }
 
-        pauseBtn = makeToolbarIcon(ICON_PAUSE, Color.parseColor("#F4F2EC"), false);
-        pauseBtn.setOnClickListener(v -> {
-            actions.onTogglePause();
-            scheduleAutoCollapse();
-        });
-        bar.addView(pauseBtn);
+        if (cfg.pillShowZoom) {
+            zoomBtn = makeVectorIconBtn(R.drawable.ic_pill_zoom, Color.parseColor("#F4F2EC"), false);
+            zoomBtn.setOnClickListener(v -> {
+                zoomState = !zoomState;
+                zoomBtn.setColorFilter(zoomState ? Color.parseColor("#E5A00D") : Color.parseColor("#F4F2EC"));
+                actions.onToggleZoom();
+                scheduleAutoCollapse();
+            });
+            bar.addView(zoomBtn);
+        }
 
-        IconGlyphView hideBtn = makeToolbarIcon(ICON_HIDE, Color.parseColor("#A3A096"), false);
-        hideBtn.setOnClickListener(v -> hidePillForCleanRecording());
-        bar.addView(hideBtn);
+        if (cfg.pillShowBookmark) {
+            ImageView markBtn = makeVectorIconBtn(R.drawable.ic_pill_bookmark, Color.parseColor("#F4F2EC"), false);
+            markBtn.setOnClickListener(v -> {
+                actions.onBookmark();
+                markBtn.setColorFilter(Color.parseColor("#34C77B"));
+                mainHandler.postDelayed(() -> markBtn.setColorFilter(Color.parseColor("#F4F2EC")), 450);
+                scheduleAutoCollapse();
+            });
+            bar.addView(markBtn);
+        }
 
-        IconGlyphView stopBtn = makeToolbarIcon(ICON_STOP, Color.WHITE, true);
+        if (cfg.pillShowPause) {
+            pauseBtn = makeVectorIconBtn(R.drawable.ic_pill_pause, Color.parseColor("#F4F2EC"), false);
+            pauseBtn.setOnClickListener(v -> {
+                actions.onTogglePause();
+                scheduleAutoCollapse();
+            });
+            bar.addView(pauseBtn);
+        }
+
+        ImageView stopBtn = makeVectorIconBtn(R.drawable.ic_pill_stop, Color.WHITE, true);
         stopBtn.setOnClickListener(v -> actions.onStop());
         bar.addView(stopBtn);
 
-        IconGlyphView collapseBtn = makeToolbarIcon(ICON_COLLAPSE, Color.parseColor("#A3A096"), false);
-        collapseBtn.setOnClickListener(v -> setExpanded(false));
-        bar.addView(collapseBtn);
+        ImageView closeBtn = makeVectorIconBtn(R.drawable.ic_pill_close, Color.parseColor("#A3A096"), false);
+        closeBtn.setOnClickListener(v -> setExpanded(false));
+        bar.addView(closeBtn);
 
         return bar;
     }
 
-    private IconGlyphView makeToolbarIcon(int iconType, int color, boolean filledAccent) {
-        IconGlyphView iv = new IconGlyphView(context, iconType, color);
+    private ImageView makeVectorIconBtn(int resId, int tintColor, boolean filledAccent) {
+        ImageView iv = new ImageView(context);
         int size = dp(36);
+        int pad = dp(8);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(size, size);
-        lp.setMargins(dp(3), 0, dp(3), 0);
+        lp.setMargins(dp(2), 0, dp(2), 0);
         iv.setLayoutParams(lp);
+        iv.setPadding(pad, pad, pad, pad);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setImageResource(resId);
+        iv.setColorFilter(tintColor);
         if (filledAccent) {
             GradientDrawable circle = new GradientDrawable();
             circle.setShape(GradientDrawable.OVAL);
             circle.setColor(Color.parseColor("#FF521B"));
             iv.setBackground(circle);
         }
+        iv.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                v.animate().scaleX(0.84f).scaleY(0.84f).setDuration(75).start();
+            } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(150)
+                    .setInterpolator(new OvershootInterpolator(1.7f)).start();
+            }
+            return false;
+        });
         return iv;
     }
 
@@ -324,9 +393,9 @@ public final class FloatingOverlayController {
                     case MotionEvent.ACTION_DOWN:
                         cancelTimers();
                         if (pillContainer != null) {
-                            pillContainer.animate().alpha(1f).setDuration(120).start();
+                            pillContainer.animate().alpha(1f).setDuration(100).start();
                         }
-                        v.animate().scaleX(0.90f).scaleY(0.90f).setDuration(90).start();
+                        v.animate().scaleX(0.88f).scaleY(0.88f).setDuration(85).start();
                         startX = pillParams.x;
                         startY = pillParams.y;
                         downRawX = e.getRawX();
@@ -341,24 +410,27 @@ public final class FloatingOverlayController {
                         }
                         if (dragged && pillContainer != null) {
                             DisplayMetrics dm = getRealMetrics();
-                            int maxX = Math.max(0, dm.widthPixels - v.getWidth());
-                            int maxY = Math.max(0, dm.heightPixels - v.getHeight());
+                            int maxX = Math.max(0, dm.widthPixels - bubbleSizePx);
+                            int maxY = Math.max(0, dm.heightPixels - bubbleSizePx);
                             pillParams.x = Math.max(0, Math.min(maxX, startX + Math.round(dx)));
-                            pillParams.y = Math.max(dp(24), Math.min(maxY - dp(24), startY + Math.round(dy)));
+                            pillParams.y = Math.max(dp(28), Math.min(maxY - dp(28), startY + Math.round(dy)));
                             try {
                                 windowManager.updateViewLayout(pillContainer, pillParams);
                             } catch (Throwable ignored) {
                             }
+                            updateGhostShaderMask();
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        v.animate().scaleX(1f).scaleY(1f).setDuration(140)
-                            .setInterpolator(new OvershootInterpolator(1.6f)).start();
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(180)
+                            .setInterpolator(new OvershootInterpolator(1.8f)).start();
                         if (!dragged) {
                             setExpanded(true);
                         } else {
-                            snapBubbleToEdge();
+                            DisplayMetrics dm = getRealMetrics();
+                            anchoredRight = (pillParams.x + bubbleSizePx / 2) >= (dm.widthPixels / 2);
+                            snapBubbleToAnchoredEdge();
                             scheduleAutoDim();
                         }
                         return true;
@@ -368,17 +440,16 @@ public final class FloatingOverlayController {
         });
     }
 
-    private void snapBubbleToEdge() {
+    private void snapBubbleToAnchoredEdge() {
         if (pillContainer == null || pillParams == null) return;
         DisplayMetrics dm = getRealMetrics();
-        int width = Math.max(dp(46), pillContainer.getWidth());
-        int targetX = (pillParams.x + width / 2 < dm.widthPixels / 2)
-            ? dp(10)
-            : Math.max(dp(10), dm.widthPixels - width - dp(10));
+        int targetX = anchoredRight
+            ? Math.max(dp(10), dm.widthPixels - bubbleSizePx - dp(10))
+            : dp(10);
         int fromX = pillParams.x;
         ValueAnimator anim = ValueAnimator.ofInt(fromX, targetX);
-        anim.setDuration(260);
-        anim.setInterpolator(new OvershootInterpolator(1.1f));
+        anim.setDuration(280);
+        anim.setInterpolator(new OvershootInterpolator(1.25f));
         anim.addUpdateListener(a -> {
             if (pillContainer == null || pillParams == null) return;
             pillParams.x = (Integer) a.getAnimatedValue();
@@ -386,6 +457,7 @@ public final class FloatingOverlayController {
                 windowManager.updateViewLayout(pillContainer, pillParams);
             } catch (Throwable ignored) {
             }
+            updateGhostShaderMask();
         });
         anim.start();
     }
@@ -396,71 +468,82 @@ public final class FloatingOverlayController {
         cancelTimers();
 
         if (expand) {
-            pillContainer.animate().alpha(1f).setDuration(140).start();
-            bubbleView.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(130)
+            disableGhostShaderMask();
+            pillContainer.animate().alpha(1f).setDuration(120).start();
+            bubbleRoot.animate().alpha(0f).scaleX(0.55f).scaleY(0.55f).setDuration(120)
                 .setListener(new AnimatorListenerAdapter() {
                     @Override
                     public void onAnimationEnd(Animator animation) {
-                        if (expanded && bubbleView != null) {
-                            bubbleView.setVisibility(View.GONE);
+                        if (expanded && bubbleRoot != null) {
+                            bubbleRoot.setVisibility(View.GONE);
                         }
                     }
                 }).start();
 
+            DisplayMetrics dm = getRealMetrics();
+            expandedBar.measure(
+                View.MeasureSpec.makeMeasureSpec(dm.widthPixels - dp(16), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(dm.heightPixels, View.MeasureSpec.AT_MOST)
+            );
+            int barW = expandedBar.getMeasuredWidth();
+            int targetX = anchoredRight
+                ? Math.max(dp(8), dm.widthPixels - barW - dp(10))
+                : dp(10);
+            pillParams.x = targetX;
+            try {
+                windowManager.updateViewLayout(pillContainer, pillParams);
+            } catch (Throwable ignored) {
+            }
+
             expandedBar.setVisibility(View.VISIBLE);
+            expandedBar.setPivotX(anchoredRight ? barW : 0f);
+            expandedBar.setPivotY(expandedBar.getMeasuredHeight() * 0.5f);
             expandedBar.setAlpha(0f);
-            expandedBar.setScaleX(0.84f);
+            expandedBar.setScaleX(0.72f);
             expandedBar.setScaleY(0.84f);
             expandedBar.animate()
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .setDuration(220)
-                .setInterpolator(new OvershootInterpolator(1.25f))
+                .setDuration(240)
+                .setInterpolator(new OvershootInterpolator(1.3f))
                 .setListener(null)
                 .start();
 
-            mainHandler.post(() -> {
-                if (pillContainer == null || pillParams == null) return;
-                DisplayMetrics dm = getRealMetrics();
-                expandedBar.measure(
-                    View.MeasureSpec.makeMeasureSpec(dm.widthPixels, View.MeasureSpec.AT_MOST),
-                    View.MeasureSpec.makeMeasureSpec(dm.heightPixels, View.MeasureSpec.AT_MOST)
-                );
-                int barW = expandedBar.getMeasuredWidth();
-                int clampedX = Math.max(dp(8), Math.min(dm.widthPixels - barW - dp(8), pillParams.x));
-                pillParams.x = clampedX;
-                try {
-                    windowManager.updateViewLayout(pillContainer, pillParams);
-                } catch (Throwable ignored) {
-                }
-            });
             scheduleAutoCollapse();
         } else {
             expandedBar.animate()
                 .alpha(0f)
-                .scaleX(0.82f)
-                .scaleY(0.82f)
-                .setDuration(150)
+                .scaleX(0.75f)
+                .scaleY(0.84f)
+                .setDuration(160)
                 .setInterpolator(new DecelerateInterpolator())
                 .setListener(new AnimatorListenerAdapter() {
                     @Override
                     public void onAnimationEnd(Animator animation) {
                         if (!expanded && expandedBar != null) {
                             expandedBar.setVisibility(View.GONE);
-                            bubbleView.setVisibility(View.VISIBLE);
-                            bubbleView.setAlpha(0f);
-                            bubbleView.setScaleX(0.7f);
-                            bubbleView.setScaleY(0.7f);
-                            bubbleView.animate()
+                            DisplayMetrics dm = getRealMetrics();
+                            pillParams.x = anchoredRight
+                                ? Math.max(dp(10), dm.widthPixels - bubbleSizePx - dp(10))
+                                : dp(10);
+                            try {
+                                windowManager.updateViewLayout(pillContainer, pillParams);
+                            } catch (Throwable ignored) {
+                            }
+                            bubbleRoot.setVisibility(View.VISIBLE);
+                            bubbleRoot.setAlpha(0f);
+                            bubbleRoot.setScaleX(0.65f);
+                            bubbleRoot.setScaleY(0.65f);
+                            bubbleRoot.animate()
                                 .alpha(1f)
                                 .scaleX(1f)
                                 .scaleY(1f)
-                                .setDuration(200)
-                                .setInterpolator(new OvershootInterpolator(1.3f))
+                                .setDuration(220)
+                                .setInterpolator(new OvershootInterpolator(1.4f))
                                 .setListener(null)
                                 .start();
-                            snapBubbleToEdge();
+                            updateGhostShaderMask();
                             scheduleAutoDim();
                         }
                     }
@@ -468,16 +551,63 @@ public final class FloatingOverlayController {
         }
     }
 
+    private void updateGhostShaderMask() {
+        NativeEngine eng = actions.getEngine();
+        RecorderConfig cfg = actions.getConfig();
+        if (eng == null || cfg == null) return;
+        if (cfg.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE
+            && pillVisible && !expanded && pillParams != null) {
+            DisplayMetrics dm = getRealMetrics();
+            float w = Math.max(1f, dm.widthPixels);
+            float h = Math.max(1f, dm.heightPixels);
+            float cx = (pillParams.x + bubbleSizePx * 0.5f) / w;
+            float cy = (pillParams.y + bubbleSizePx * 0.5f) / h;
+            float rx = (bubbleSizePx * 0.52f) / w;
+            float ry = (bubbleSizePx * 0.52f) / h;
+            eng.setPillEraseMask(true, cx, cy, rx, ry, 107f / 255f);
+        } else {
+            eng.setPillEraseMask(false, 0.5f, 0.5f, 0.01f, 0.01f, 0.42f);
+        }
+    }
+
+    private void disableGhostShaderMask() {
+        NativeEngine eng = actions.getEngine();
+        if (eng != null) {
+            eng.setPillEraseMask(false, 0.5f, 0.5f, 0.01f, 0.01f, 0.42f);
+        }
+    }
+
+    public void hidePillForCleanRecording() {
+        setExpanded(false);
+        disableGhostShaderMask();
+        if (pillContainer != null) {
+            pillContainer.setVisibility(View.GONE);
+        }
+        pillVisible = false;
+        actions.onPillVisibilityChanged(false);
+    }
+
+    public void togglePillVisibility() {
+        if (pillVisible) {
+            hidePillForCleanRecording();
+        } else {
+            showPillWindow();
+        }
+    }
+
     private void startPulseAnimation() {
         stopPulseAnimation();
-        pulseAnimator = ValueAnimator.ofFloat(0.45f, 1.0f);
-        pulseAnimator.setDuration(750);
+        if (pulseRingView == null) return;
+        pulseAnimator = ValueAnimator.ofFloat(0.85f, 1.25f);
+        pulseAnimator.setDuration(800);
         pulseAnimator.setRepeatCount(ValueAnimator.INFINITE);
         pulseAnimator.setRepeatMode(ValueAnimator.REVERSE);
         pulseAnimator.addUpdateListener(a -> {
-            pulseFactor = (Float) a.getAnimatedValue();
-            if (bubbleView != null && bubbleView.getVisibility() == View.VISIBLE) {
-                bubbleView.setPulseAlpha(pausedState ? 1.0f : pulseFactor);
+            float sc = (Float) a.getAnimatedValue();
+            if (pulseRingView != null) {
+                pulseRingView.setScaleX(sc);
+                pulseRingView.setScaleY(sc);
+                pulseRingView.setAlpha(pausedState ? 0.25f : (1.35f - sc));
             }
         });
         pulseAnimator.start();
@@ -509,61 +639,34 @@ public final class FloatingOverlayController {
         pausedState = isPaused;
         mainHandler.post(() -> {
             if (pauseBtn != null) {
-                pauseBtn.setIconType(isPaused ? ICON_PLAY : ICON_PAUSE);
-                pauseBtn.setTintColor(isPaused ? Color.parseColor("#E5A00D") : Color.parseColor("#F4F2EC"));
-            }
-            if (bubbleView != null) {
-                bubbleView.setTintColor(isPaused ? Color.parseColor("#E5A00D") : Color.parseColor("#FF521B"));
+                pauseBtn.setImageResource(isPaused ? R.drawable.ic_pill_play : R.drawable.ic_pill_pause);
+                pauseBtn.setColorFilter(isPaused ? Color.parseColor("#E5A00D") : Color.parseColor("#F4F2EC"));
             }
         });
-    }
-
-    private void toggleDrawMode(boolean blurMode) {
-        if (drawModeActive && blurBoxMode == blurMode) {
-            closeDrawOverlay();
-            return;
-        }
-        blurBoxMode = blurMode;
-        if (!drawModeActive) {
-            openDrawOverlay();
-        } else if (liveDrawCanvas != null) {
-            liveDrawCanvas.setBlurBoxMode(blurBoxMode);
-        }
-        updateDrawButtons();
-    }
-
-    private void updateDrawButtons() {
-        if (drawBtn != null) {
-            drawBtn.setTintColor((drawModeActive && !blurBoxMode)
-                ? Color.parseColor("#34C77B") : Color.parseColor("#F4F2EC"));
-        }
-        if (blurBtn != null) {
-            blurBtn.setTintColor((drawModeActive && blurBoxMode)
-                ? Color.parseColor("#34C77B") : Color.parseColor("#E5A00D"));
-        }
     }
 
     private void openDrawOverlay() {
         if (drawOverlayRoot != null) return;
         drawModeActive = true;
+        blurBoxMode = false;
 
         RecorderConfig cfg = actions.getConfig();
         activeColorArgb = cfg.drawColorArgb;
+        activeStrokeWidth = cfg.drawStrokeWidthPx;
 
         drawOverlayRoot = new FrameLayout(context);
         drawOverlayRoot.setBackgroundColor(Color.TRANSPARENT);
 
         liveDrawCanvas = new LiveDrawCanvasView(context);
-        liveDrawCanvas.setBlurBoxMode(blurBoxMode);
         drawOverlayRoot.addView(liveDrawCanvas, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        LinearLayout paletteBar = buildDrawPaletteBar();
-        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+        LinearLayout dock = buildTwoRowDrawDock();
+        FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        barLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        barLp.topMargin = dp(42);
-        drawOverlayRoot.addView(paletteBar, barLp);
+        dockLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        dockLp.topMargin = dp(40);
+        drawOverlayRoot.addView(dock, dockLp);
 
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -585,18 +688,22 @@ public final class FloatingOverlayController {
         }
     }
 
-    private LinearLayout buildDrawPaletteBar() {
-        LinearLayout bar = new LinearLayout(context);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
+    private LinearLayout buildTwoRowDrawDock() {
+        LinearLayout dock = new LinearLayout(context);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setGravity(Gravity.CENTER_HORIZONTAL);
+        dock.setPadding(dp(10), dp(8), dp(10), dp(8));
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#EE161614"));
-        bg.setCornerRadius(dp(24));
-        bg.setStroke(dp(1), Color.parseColor("#38FFFFFF"));
-        bar.setBackground(bg);
-        bar.setElevation(dp(8));
+        bg.setColor(Color.parseColor("#F2161614"));
+        bg.setCornerRadius(dp(20));
+        bg.setStroke(dp(1), Color.parseColor("#3DFFFFFF"));
+        dock.setBackground(bg);
+        dock.setElevation(dp(8));
+
+        LinearLayout row1 = new LinearLayout(context);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setGravity(Gravity.CENTER_VERTICAL);
 
         int[] tools = {
             RecorderConfig.TOOL_PEN,
@@ -605,43 +712,73 @@ public final class FloatingOverlayController {
             RecorderConfig.TOOL_RECTANGLE,
             RecorderConfig.TOOL_LASER
         };
-        int[] toolIcons = {
-            ICON_TOOL_PEN,
-            ICON_TOOL_HIGHLIGHT,
-            ICON_TOOL_ARROW,
-            ICON_TOOL_BOX,
-            ICON_TOOL_LASER
+        int[] toolRes = {
+            R.drawable.ic_pill_draw,
+            R.drawable.ic_pill_highlighter,
+            R.drawable.ic_pill_arrow,
+            R.drawable.ic_pill_rect,
+            R.drawable.ic_pill_laser
         };
 
-        List<IconGlyphView> toolViews = new ArrayList<>();
+        List<ImageView> toolViews = new ArrayList<>();
+        ImageView[] blurBtnHolder = new ImageView[1];
+
         for (int i = 0; i < tools.length; i++) {
             final int toolId = tools[i];
-            IconGlyphView tv = makeToolbarIcon(
-                toolIcons[i],
+            ImageView tv = makeVectorIconBtn(
+                toolRes[i],
                 (!blurBoxMode && activeTool == toolId) ? Color.parseColor("#FF521B") : Color.parseColor("#F4F2EC"),
                 false
             );
             tv.setOnClickListener(v -> {
                 blurBoxMode = false;
                 activeTool = toolId;
-                if (liveDrawCanvas != null) liveDrawCanvas.setBlurBoxMode(false);
                 for (int j = 0; j < toolViews.size(); j++) {
-                    toolViews.get(j).setTintColor(
+                    toolViews.get(j).setColorFilter(
                         tools[j] == activeTool ? Color.parseColor("#FF521B") : Color.parseColor("#F4F2EC"));
                 }
-                updateDrawButtons();
+                if (blurBtnHolder[0] != null) {
+                    blurBtnHolder[0].setColorFilter(Color.parseColor("#F4F2EC"));
+                }
             });
             toolViews.add(tv);
-            bar.addView(tv);
+            row1.addView(tv);
         }
 
-        int[] paletteColors = {0xFFFF521B, 0xFFE5A00D, 0xFF34C77B, 0xFFFFFFFF};
+        ImageView blurTool = makeVectorIconBtn(R.drawable.ic_pill_blur, Color.parseColor("#F4F2EC"), false);
+        blurBtnHolder[0] = blurTool;
+        blurTool.setOnClickListener(v -> {
+            blurBoxMode = true;
+            for (ImageView tv : toolViews) {
+                tv.setColorFilter(Color.parseColor("#F4F2EC"));
+            }
+            blurTool.setColorFilter(Color.parseColor("#E5A00D"));
+        });
+        row1.addView(blurTool);
+
+        ImageView doneBtn = makeVectorIconBtn(R.drawable.ic_pill_done, Color.WHITE, false);
+        GradientDrawable doneBg = new GradientDrawable();
+        doneBg.setShape(GradientDrawable.OVAL);
+        doneBg.setColor(Color.parseColor("#34C77B"));
+        doneBtn.setBackground(doneBg);
+        doneBtn.setOnClickListener(v -> closeDrawOverlay());
+        row1.addView(doneBtn);
+
+        LinearLayout row2 = new LinearLayout(context);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        r2lp.topMargin = dp(6);
+        row2.setLayoutParams(r2lp);
+
+        int[] paletteColors = {0xFFFF521B, 0xFFE5A00D, 0xFF34C77B, 0xFF38BDF8, 0xFFFFFFFF};
         List<View> colorDots = new ArrayList<>();
         for (int c : paletteColors) {
             View dot = new View(context);
-            int sz = dp(20);
+            int sz = dp(22);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(sz, sz);
-            dlp.setMargins(dp(4), 0, dp(4), 0);
+            dlp.setMargins(dp(5), 0, dp(5), 0);
             dot.setLayoutParams(dlp);
             updateColorDotDrawable(dot, c, c == activeColorArgb);
             dot.setOnClickListener(v -> {
@@ -651,33 +788,28 @@ public final class FloatingOverlayController {
                 }
             });
             colorDots.add(dot);
-            bar.addView(dot);
+            row2.addView(dot);
         }
 
-        IconGlyphView undoBtn = makeToolbarIcon(ICON_UNDO, Color.parseColor("#F4F2EC"), false);
+        ImageView undoBtn = makeVectorIconBtn(R.drawable.ic_pill_undo, Color.parseColor("#F4F2EC"), false);
         undoBtn.setOnClickListener(v -> {
-            NativeEngine eng = actions.getEngine();
-            if (eng != null) eng.undoStroke();
             if (liveDrawCanvas != null) liveDrawCanvas.undoLast();
         });
-        bar.addView(undoBtn);
+        row2.addView(undoBtn);
 
-        IconGlyphView clearBtn = makeToolbarIcon(ICON_CLEAR, Color.parseColor("#E5A00D"), false);
+        ImageView clearBtn = makeVectorIconBtn(R.drawable.ic_pill_clear, Color.parseColor("#E5A00D"), false);
         clearBtn.setOnClickListener(v -> {
             NativeEngine eng = actions.getEngine();
             if (eng != null) {
-                eng.clearStrokes();
                 eng.clearBlurRects(false);
             }
             if (liveDrawCanvas != null) liveDrawCanvas.clearAll();
         });
-        bar.addView(clearBtn);
+        row2.addView(clearBtn);
 
-        IconGlyphView doneBtn = makeToolbarIcon(ICON_DONE, Color.parseColor("#34C77B"), false);
-        doneBtn.setOnClickListener(v -> closeDrawOverlay());
-        bar.addView(doneBtn);
-
-        return bar;
+        dock.addView(row1);
+        dock.addView(row2);
+        return dock;
     }
 
     private void updateColorDotDrawable(View dot, int color, boolean selected) {
@@ -698,12 +830,12 @@ public final class FloatingOverlayController {
             drawOverlayRoot = null;
             liveDrawCanvas = null;
         }
-        updateDrawButtons();
     }
 
     public void hide() {
         cancelTimers();
         stopPulseAnimation();
+        disableGhostShaderMask();
         closeDrawOverlay();
         if (pillContainer != null) {
             try {
@@ -730,6 +862,29 @@ public final class FloatingOverlayController {
         return Math.round(v * context.getResources().getDisplayMetrics().density);
     }
 
+    private static Bitmap loadCircularBitmap(String path, int sizePx) {
+        try {
+            Bitmap src = BitmapFactory.decodeFile(path);
+            if (src == null) return null;
+            int min = Math.min(src.getWidth(), src.getHeight());
+            Bitmap cropped = Bitmap.createBitmap(
+                src, (src.getWidth() - min) / 2, (src.getHeight() - min) / 2, min, min);
+            Bitmap scaled = Bitmap.createScaledBitmap(cropped, sizePx, sizePx, true);
+            Bitmap out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setShader(new BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            float r = sizePx * 0.5f;
+            c.drawCircle(r, r, r, p);
+            if (scaled != src) scaled.recycle();
+            if (cropped != src) cropped.recycle();
+            src.recycle();
+            return out;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static final class LocalStroke {
         int tool;
         int colorArgb;
@@ -741,9 +896,7 @@ public final class FloatingOverlayController {
 
     private final class LiveDrawCanvasView extends View {
         private final List<LocalStroke> strokes = new ArrayList<>();
-        private final List<RectF> blurBoxes = new ArrayList<>();
         private LocalStroke activeStroke;
-        private boolean isBlurMode;
         private float blurDownX, blurDownY, blurCurX, blurCurY;
         private boolean draggingBlur = false;
 
@@ -759,7 +912,7 @@ public final class FloatingOverlayController {
             strokePaint.setStrokeJoin(Paint.Join.ROUND);
 
             blurFillPaint.setStyle(Paint.Style.FILL);
-            blurFillPaint.setColor(Color.parseColor("#88181816"));
+            blurFillPaint.setColor(Color.parseColor("#55181816"));
 
             blurBorderPaint.setStyle(Paint.Style.STROKE);
             blurBorderPaint.setColor(Color.parseColor("#E5A00D"));
@@ -767,23 +920,15 @@ public final class FloatingOverlayController {
             blurBorderPaint.setPathEffect(new DashPathEffect(new float[]{dp(6), dp(5)}, 0f));
         }
 
-        void setBlurBoxMode(boolean enabled) {
-            this.isBlurMode = enabled;
-            invalidate();
-        }
-
         void undoLast() {
             if (!strokes.isEmpty()) {
                 strokes.remove(strokes.size() - 1);
-            } else if (!blurBoxes.isEmpty()) {
-                blurBoxes.remove(blurBoxes.size() - 1);
+                invalidate();
             }
-            invalidate();
         }
 
         void clearAll() {
             strokes.clear();
-            blurBoxes.clear();
             activeStroke = null;
             draggingBlur = false;
             invalidate();
@@ -798,10 +943,8 @@ public final class FloatingOverlayController {
             float rh = Math.max(1f, dm.heightPixels);
             float rawX = e.getRawX();
             float rawY = e.getRawY();
-            float nx = Math.max(0f, Math.min(1f, rawX / rw));
-            float ny = Math.max(0f, Math.min(1f, rawY / rh));
 
-            if (isBlurMode) {
+            if (blurBoxMode) {
                 switch (e.getAction()) {
                     case MotionEvent.ACTION_DOWN:
                         blurDownX = rawX;
@@ -823,11 +966,8 @@ public final class FloatingOverlayController {
                         float t = Math.min(blurDownY, rawY);
                         float r = Math.max(blurDownX, rawX);
                         float b = Math.max(blurDownY, rawY);
-                        if (r - l > dp(8) && b - t > dp(8)) {
-                            blurBoxes.add(new RectF(l, t, r, b));
-                            if (eng != null) {
-                                eng.addBlurRect(l / rw, t / rh, r / rw, b / rh, false);
-                            }
+                        if (r - l > dp(8) && b - t > dp(8) && eng != null) {
+                            eng.addBlurRect(l / rw, t / rh, r / rw, b / rh, false);
                         }
                         invalidate();
                         return true;
@@ -840,15 +980,12 @@ public final class FloatingOverlayController {
                     activeStroke = new LocalStroke();
                     activeStroke.tool = activeTool;
                     activeStroke.colorArgb = activeColorArgb;
-                    activeStroke.widthPx = cfg.drawStrokeWidthPx;
+                    activeStroke.widthPx = activeStrokeWidth;
                     activeStroke.createdMs = System.currentTimeMillis();
                     activeStroke.fadeMs = (activeTool == RecorderConfig.TOOL_LASER)
                         ? Math.max(600L, Math.round(cfg.laserFadeSec * 1000f)) : 0L;
                     activeStroke.pts.add(new float[]{rawX, rawY});
                     strokes.add(activeStroke);
-                    if (eng != null) {
-                        eng.beginStroke(activeTool, activeColorArgb, cfg.drawStrokeWidthPx, cfg.laserFadeSec, nx, ny);
-                    }
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_MOVE:
@@ -862,17 +999,11 @@ public final class FloatingOverlayController {
                         } else {
                             activeStroke.pts.add(new float[]{rawX, rawY});
                         }
-                        if (eng != null) {
-                            eng.appendStrokePoint(nx, ny);
-                        }
                         invalidate();
                     }
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (eng != null) {
-                        eng.endStroke();
-                    }
                     activeStroke = null;
                     invalidate();
                     return true;
@@ -886,10 +1017,6 @@ public final class FloatingOverlayController {
             long now = System.currentTimeMillis();
             boolean hasActiveLaser = false;
 
-            for (RectF box : blurBoxes) {
-                canvas.drawRoundRect(box, dp(8), dp(8), blurFillPaint);
-                canvas.drawRoundRect(box, dp(8), dp(8), blurBorderPaint);
-            }
             if (draggingBlur) {
                 RectF liveBox = new RectF(
                     Math.min(blurDownX, blurCurX), Math.min(blurDownY, blurCurY),
@@ -957,211 +1084,6 @@ public final class FloatingOverlayController {
 
             if (hasActiveLaser) {
                 postInvalidateOnAnimation();
-            }
-        }
-    }
-
-    private final class IconGlyphView extends View {
-        private int iconType;
-        private int tintColor;
-        private float pulseAlpha = 1f;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-
-        IconGlyphView(Context ctx, int iconType, int tintColor) {
-            super(ctx);
-            this.iconType = iconType;
-            this.tintColor = tintColor;
-            setClickable(true);
-        }
-
-        void setIconType(int type) {
-            this.iconType = type;
-            invalidate();
-        }
-
-        void setTintColor(int color) {
-            this.tintColor = color;
-            invalidate();
-        }
-
-        void setPulseAlpha(float alpha) {
-            this.pulseAlpha = alpha;
-            invalidate();
-        }
-
-        @Override
-        public boolean onTouchEvent(MotionEvent event) {
-            if (iconType != ICON_RECORD_DOT) {
-                if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                    animate().scaleX(0.86f).scaleY(0.86f).setDuration(75).start();
-                } else if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                    animate().scaleX(1f).scaleY(1f).setDuration(140)
-                        .setInterpolator(new OvershootInterpolator(1.5f)).start();
-                }
-            }
-            return super.onTouchEvent(event);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float w = getWidth();
-            float h = getHeight();
-            float cx = w * 0.5f;
-            float cy = h * 0.5f;
-            float r = Math.min(w, h) * 0.28f;
-
-            paint.reset();
-            paint.setAntiAlias(true);
-            paint.setColor(tintColor);
-            paint.setStrokeWidth(dp(2));
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-
-            switch (iconType) {
-                case ICON_RECORD_DOT:
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setAlpha(Math.round(130 * pulseAlpha));
-                    canvas.drawCircle(cx, cy, r * 1.15f, paint);
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setAlpha(Math.round(255 * (0.65f + 0.35f * pulseAlpha)));
-                    canvas.drawCircle(cx, cy, r * 0.62f, paint);
-                    break;
-
-                case ICON_DRAW:
-                case ICON_TOOL_PEN:
-                    paint.setStyle(Paint.Style.STROKE);
-                    path.reset();
-                    path.moveTo(cx - r * 0.8f, cy + r * 0.8f);
-                    path.lineTo(cx - r * 0.55f, cy + r * 0.1f);
-                    path.lineTo(cx + r * 0.55f, cy - r * 0.9f);
-                    path.lineTo(cx + r * 0.95f, cy - r * 0.5f);
-                    path.lineTo(cx - r * 0.15f, cy + r * 0.6f);
-                    path.close();
-                    canvas.drawPath(path, paint);
-                    break;
-
-                case ICON_BLUR:
-                    paint.setStyle(Paint.Style.FILL);
-                    float step = r * 0.68f;
-                    for (int gx = -1; gx <= 1; gx++) {
-                        for (int gy = -1; gy <= 1; gy++) {
-                            canvas.drawCircle(cx + gx * step, cy + gy * step, dp(1.7f), paint);
-                        }
-                    }
-                    break;
-
-                case ICON_ZOOM:
-                    paint.setStyle(Paint.Style.STROKE);
-                    canvas.drawCircle(cx - r * 0.15f, cy - r * 0.15f, r * 0.65f, paint);
-                    canvas.drawLine(cx + r * 0.35f, cy + r * 0.35f, cx + r * 0.9f, cy + r * 0.9f, paint);
-                    canvas.drawLine(cx - r * 0.42f, cy - r * 0.15f, cx + r * 0.12f, cy - r * 0.15f, paint);
-                    canvas.drawLine(cx - r * 0.15f, cy - r * 0.42f, cx - r * 0.15f, cy + r * 0.12f, paint);
-                    break;
-
-                case ICON_BOOKMARK:
-                    paint.setStyle(Paint.Style.STROKE);
-                    path.reset();
-                    path.moveTo(cx - r * 0.55f, cy - r * 0.85f);
-                    path.lineTo(cx + r * 0.55f, cy - r * 0.85f);
-                    path.lineTo(cx + r * 0.55f, cy + r * 0.85f);
-                    path.lineTo(cx, cy + r * 0.4f);
-                    path.lineTo(cx - r * 0.55f, cy + r * 0.85f);
-                    path.close();
-                    canvas.drawPath(path, paint);
-                    break;
-
-                case ICON_PAUSE:
-                    paint.setStyle(Paint.Style.FILL);
-                    float bw = r * 0.34f;
-                    canvas.drawRoundRect(cx - r * 0.62f, cy - r * 0.75f, cx - r * 0.62f + bw, cy + r * 0.75f, dp(1.5f), dp(1.5f), paint);
-                    canvas.drawRoundRect(cx + r * 0.28f, cy - r * 0.75f, cx + r * 0.28f + bw, cy + r * 0.75f, dp(1.5f), dp(1.5f), paint);
-                    break;
-
-                case ICON_PLAY:
-                    paint.setStyle(Paint.Style.FILL);
-                    path.reset();
-                    path.moveTo(cx - r * 0.45f, cy - r * 0.75f);
-                    path.lineTo(cx + r * 0.75f, cy);
-                    path.lineTo(cx - r * 0.45f, cy + r * 0.75f);
-                    path.close();
-                    canvas.drawPath(path, paint);
-                    break;
-
-                case ICON_HIDE:
-                    paint.setStyle(Paint.Style.STROKE);
-                    canvas.drawOval(cx - r * 0.9f, cy - r * 0.5f, cx + r * 0.9f, cy + r * 0.5f, paint);
-                    canvas.drawLine(cx - r * 0.75f, cy - r * 0.75f, cx + r * 0.75f, cy + r * 0.75f, paint);
-                    break;
-
-                case ICON_STOP:
-                    paint.setStyle(Paint.Style.FILL);
-                    canvas.drawRoundRect(cx - r * 0.55f, cy - r * 0.55f, cx + r * 0.55f, cy + r * 0.55f, dp(2), dp(2), paint);
-                    break;
-
-                case ICON_COLLAPSE:
-                    paint.setStyle(Paint.Style.STROKE);
-                    path.reset();
-                    path.moveTo(cx - r * 0.5f, cy - r * 0.5f);
-                    path.lineTo(cx + r * 0.5f, cy + r * 0.5f);
-                    path.moveTo(cx + r * 0.5f, cy - r * 0.5f);
-                    path.lineTo(cx - r * 0.5f, cy + r * 0.5f);
-                    canvas.drawPath(path, paint);
-                    break;
-
-                case ICON_TOOL_HIGHLIGHT:
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(dp(4.2f));
-                    paint.setAlpha(170);
-                    canvas.drawLine(cx - r * 0.75f, cy + r * 0.55f, cx + r * 0.75f, cy - r * 0.55f, paint);
-                    break;
-
-                case ICON_TOOL_ARROW:
-                    paint.setStyle(Paint.Style.STROKE);
-                    canvas.drawLine(cx - r * 0.75f, cy + r * 0.75f, cx + r * 0.7f, cy - r * 0.7f, paint);
-                    canvas.drawLine(cx + r * 0.7f, cy - r * 0.7f, cx + r * 0.1f, cy - r * 0.7f, paint);
-                    canvas.drawLine(cx + r * 0.7f, cy - r * 0.7f, cx + r * 0.7f, cy - r * 0.1f, paint);
-                    break;
-
-                case ICON_TOOL_BOX:
-                    paint.setStyle(Paint.Style.STROKE);
-                    canvas.drawRoundRect(cx - r * 0.75f, cy - r * 0.65f, cx + r * 0.75f, cy + r * 0.65f, dp(2), dp(2), paint);
-                    break;
-
-                case ICON_TOOL_LASER:
-                    paint.setStyle(Paint.Style.STROKE);
-                    canvas.drawCircle(cx, cy, r * 0.75f, paint);
-                    paint.setStyle(Paint.Style.FILL);
-                    canvas.drawCircle(cx, cy, r * 0.28f, paint);
-                    break;
-
-                case ICON_UNDO:
-                    paint.setStyle(Paint.Style.STROKE);
-                    path.reset();
-                    path.moveTo(cx - r * 0.7f, cy - r * 0.15f);
-                    path.lineTo(cx + r * 0.25f, cy - r * 0.15f);
-                    path.quadTo(cx + r * 0.8f, cy - r * 0.15f, cx + r * 0.8f, cy + r * 0.4f);
-                    path.quadTo(cx + r * 0.8f, cy + r * 0.75f, cx + r * 0.2f, cy + r * 0.75f);
-                    canvas.drawPath(path, paint);
-                    canvas.drawLine(cx - r * 0.7f, cy - r * 0.15f, cx - r * 0.3f, cy - r * 0.55f, paint);
-                    canvas.drawLine(cx - r * 0.7f, cy - r * 0.15f, cx - r * 0.3f, cy + r * 0.25f, paint);
-                    break;
-
-                case ICON_CLEAR:
-                    paint.setStyle(Paint.Style.STROKE);
-                    canvas.drawLine(cx - r * 0.75f, cy - r * 0.55f, cx + r * 0.75f, cy - r * 0.55f, paint);
-                    canvas.drawRect(cx - r * 0.55f, cy - r * 0.55f, cx + r * 0.55f, cy + r * 0.8f, paint);
-                    break;
-
-                case ICON_DONE:
-                    paint.setStyle(Paint.Style.STROKE);
-                    path.reset();
-                    path.moveTo(cx - r * 0.75f, cy);
-                    path.lineTo(cx - r * 0.15f, cy + r * 0.6f);
-                    path.lineTo(cx + r * 0.8f, cy - r * 0.55f);
-                    canvas.drawPath(path, paint);
-                    break;
             }
         }
     }

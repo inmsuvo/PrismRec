@@ -87,6 +87,15 @@ Java_com_suvo_prismrec_core_NativeEngine_nativeUpdateCanvasSettings(
 }
 
 JNIEXPORT void JNICALL
+Java_com_suvo_prismrec_core_NativeEngine_nativeSetPillEraseMask(
+    JNIEnv*, jclass, jlong handle, jboolean enabled, jfloat cx, jfloat cy,
+    jfloat rx, jfloat ry, jfloat alpha) {
+    if (auto* engine = fromHandle(handle)) {
+        engine->setPillEraseMask(enabled == JNI_TRUE, cx, cy, rx, ry, alpha);
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_suvo_prismrec_core_NativeEngine_nativeOnTouchDown(
     JNIEnv*, jclass, jlong handle, jfloat nx, jfloat ny) {
     if (auto* engine = fromHandle(handle)) engine->onTouchDown(nx, ny);

@@ -45,6 +45,10 @@ uniform vec3 uBgBottom;
 uniform int uBlurCount;
 uniform vec4 uBlurRects[8];
 
+uniform int uPillEraseEnabled;
+uniform vec4 uPillEraseEllipse;
+uniform float uPillEraseAlpha;
+
 float sdRoundBox(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + vec2(r);
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
@@ -106,6 +110,13 @@ void main() {
     }
 
     vec4 content = inBlur ? sampleBlurred(zoomedUv) : sampleScreen(zoomedUv);
+    if (uPillEraseEnabled == 1 && !inBlur && uPillEraseAlpha > 0.05 && uPillEraseAlpha < 0.85) {
+        vec2 dp = (zoomedUv - uPillEraseEllipse.xy) / max(vec2(0.0001), uPillEraseEllipse.zw);
+        if (dot(dp, dp) <= 1.0) {
+            vec3 pillRgb = vec3(0.094, 0.094, 0.086);
+            content.rgb = clamp((content.rgb - pillRgb * uPillEraseAlpha) / (1.0 - uPillEraseAlpha), 0.0, 1.0);
+        }
+    }
     vec3 finalRgb = mix(bg, content.rgb, frameMask);
     fragColor = vec4(finalRgb, 1.0);
 }
@@ -536,6 +547,16 @@ void GlCompositor::updateCanvasSettings(const CanvasSettings& s) {
     canvas_ = s;
 }
 
+void GlCompositor::setPillEraseMask(bool enabled, float cx, float cy, float rx, float ry, float alpha) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pillEraseEnabled_ = enabled;
+    pillCx_ = cx;
+    pillCy_ = cy;
+    pillRx_ = rx;
+    pillRy_ = ry;
+    pillAlpha_ = alpha;
+}
+
 void GlCompositor::onTouchDown(float nx, float ny) {
     std::lock_guard<std::mutex> lock(mutex_);
     cursor_.onTouchDown(nx, ny);
@@ -712,6 +733,17 @@ void GlCompositor::drawScreenPass(const float* texMatrix16, const ZoomViewport& 
     themeColors(canvas.themeIndex, topC, botC);
     glUniform3fv(glGetUniformLocation(screenProg_, "uBgTop"), 1, topC);
     glUniform3fv(glGetUniformLocation(screenProg_, "uBgBottom"), 1, botC);
+
+    bool eraseOn = false;
+    float pcx = 0.5f, pcy = 0.5f, prx = 0.04f, pry = 0.02f, pa = 0.42f;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        eraseOn = pillEraseEnabled_;
+        pcx = pillCx_; pcy = pillCy_; prx = pillRx_; pry = pillRy_; pa = pillAlpha_;
+    }
+    glUniform1i(glGetUniformLocation(screenProg_, "uPillEraseEnabled"), eraseOn ? 1 : 0);
+    glUniform4f(glGetUniformLocation(screenProg_, "uPillEraseEllipse"), pcx, pcy, prx, pry);
+    glUniform1f(glGetUniformLocation(screenProg_, "uPillEraseAlpha"), pa);
 
     int bCount = std::min(8, static_cast<int>(blurs.size()));
     glUniform1i(glGetUniformLocation(screenProg_, "uBlurCount"), bCount);

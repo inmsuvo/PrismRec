@@ -3,6 +3,8 @@ package com.suvo.prismrec.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -48,6 +50,7 @@ import com.suvo.prismrec.core.RecordingService
 import com.suvo.prismrec.core.TouchCaptureManager
 import rikka.shizuku.Shizuku
 import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : ComponentActivity() {
 
@@ -59,18 +62,37 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val statusListener = RecordingService.StatusListener { recording, paused, elapsedMs, zoom, _, lastError ->
+        val stoppedNow = uiState.isRecording && !recording
+        val errText = lastError ?: ""
+        if (uiState.isRecording == recording &&
+            uiState.isPaused == paused &&
+            uiState.elapsedMs == elapsedMs &&
+            kotlin.math.abs(uiState.currentZoom - zoom) < 0.01f &&
+            uiState.lastError == errText &&
+            !stoppedNow
+        ) {
+            return@StatusListener
+        }
         uiState = uiState.copy(
             isRecording = recording,
             isPaused = paused,
             elapsedMs = elapsedMs,
             currentZoom = zoom,
-            lastError = lastError ?: "",
-            recordings = loadRecordings()
+            lastError = errText,
+            recordings = if (stoppedNow) loadRecordings() else uiState.recordings
         )
     }
 
     private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         refreshEnvironmentState()
+    }
+
+    private val customPillLogoLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            saveCustomPillLogo(uri)
+        }
     }
 
     private val projectionLauncher = registerForActivityResult(
@@ -227,7 +249,14 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         SettingsScreen(
                                             config = configState,
-                                            onConfigChange = { updateConfig(it) }
+                                            onConfigChange = { updateConfig(it) },
+                                            onPickCustomPillLogo = {
+                                                try {
+                                                    customPillLogoLauncher.launch("image/*")
+                                                } catch (_: Throwable) {
+                                                    Toast.makeText(this@MainActivity, "Unable to open gallery", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
                                         )
                                     }
                                 }
@@ -257,6 +286,37 @@ class MainActivity : ComponentActivity() {
     private fun updateConfig(updated: RecorderConfig) {
         configState = updated
         configStore.save(updated)
+    }
+
+    private fun saveCustomPillLogo(uri: Uri) {
+        try {
+            val raw = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            if (raw == null) {
+                Toast.makeText(this, "Could not decode selected image", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val size = minOf(raw.width, raw.height)
+            val xOff = (raw.width - size) / 2
+            val yOff = (raw.height - size) / 2
+            val square = Bitmap.createBitmap(raw, xOff, yOff, size, size)
+            val scaled = Bitmap.createScaledBitmap(square, 192, 192, true)
+            val outFile = File(filesDir, "custom_pill_logo.png")
+            FileOutputStream(outFile).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.PNG, 95, fos)
+            }
+            if (square != raw) square.recycle()
+            if (scaled != square) scaled.recycle()
+            raw.recycle()
+
+            val updated = configState.copy().apply {
+                customPillIconPath = outFile.absolutePath
+                pillIconStyle = RecorderConfig.PILL_ICON_CUSTOM
+            }
+            updateConfig(updated)
+            Toast.makeText(this, "Custom pill logo saved", Toast.LENGTH_SHORT).show()
+        } catch (t: Throwable) {
+            Toast.makeText(this, "Failed to save logo: ${t.message}", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun refreshEnvironmentState() {
@@ -345,8 +405,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun deleteRecording(file: File) {
+        val baseName = file.name.removeSuffix(".mp4")
         file.delete()
-        File(file.parentFile, file.name.replace(".mp4", ".prismrec.json")).delete()
+        File(file.parentFile, "$baseName.prismrec.json").delete()
+        File(file.parentFile, "${baseName}_sys.wav").delete()
+        File(file.parentFile, "${baseName}_mic.wav").delete()
         refreshEnvironmentState()
     }
 }

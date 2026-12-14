@@ -151,7 +151,7 @@ public final class RecordingService extends Service {
             boolean hasAudioPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
 
-            pillCurrentlyVisible = activeConfig.showFloatingControls && !activeConfig.hidePillDuringRecording;
+            pillCurrentlyVisible = activeConfig.showFloatingControls && activeConfig.pillVisibilityMode != RecorderConfig.PILL_MODE_STEALTH;
             Notification notif = buildNotification(false, pillCurrentlyVisible);
             int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
             if (hasAudioPerm && (activeConfig.recordMicAudio || activeConfig.recordInternalAudio)) {
@@ -214,6 +214,16 @@ public final class RecordingService extends Service {
                             @Override
                             public void onToggleZoom() {
                                 if (engine != null) engine.toggleManualZoom();
+                            }
+
+                            @Override
+                            public boolean onToggleMicMute() {
+                                return engine != null && engine.toggleMicMute();
+                            }
+
+                            @Override
+                            public boolean onToggleSysMute() {
+                                return engine != null && engine.toggleSysAudioMute();
                             }
 
                             @Override
