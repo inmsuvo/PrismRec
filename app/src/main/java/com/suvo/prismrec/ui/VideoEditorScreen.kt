@@ -599,9 +599,10 @@ fun VideoEditorScreen(
     val croppedWFrac = (cropRight - cropLeft).coerceIn(0.15f, 1f)
     val croppedHFrac = (cropBottom - cropTop).coerceIn(0.15f, 1f)
     val croppedAspect = (sourceAspect * (croppedWFrac / croppedHFrac)).coerceIn(0.35f, 2.5f)
-    val previewAspect = when {
+    val presetRatio = aspectPreset.ratio
+    val previewAspect: Float = when {
         isCropMode -> sourceAspect
-        aspectPreset.ratio != null -> aspectPreset.ratio
+        presetRatio != null -> presetRatio
         hasCustomCrop -> croppedAspect
         else -> sourceAspect
     }
