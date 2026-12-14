@@ -49,6 +49,7 @@ public final class ConfigStore {
 
         c.autoBlurPasswords = prefs.getBoolean("autoBlurPasswords", c.autoBlurPasswords);
         c.showFloatingControls = prefs.getBoolean("showFloatingControls", c.showFloatingControls);
+        c.hidePillDuringRecording = prefs.getBoolean("hidePillDuringRecording", c.hidePillDuringRecording);
         c.floatingPillOpacity = prefs.getFloat("floatingPillOpacity", c.floatingPillOpacity);
         c.saveTelemetrySidecar = prefs.getBoolean("saveTelemetrySidecar", c.saveTelemetrySidecar);
 
@@ -91,6 +92,7 @@ public final class ConfigStore {
             .putFloat("laserFadeSec", c.laserFadeSec)
             .putBoolean("autoBlurPasswords", c.autoBlurPasswords)
             .putBoolean("showFloatingControls", c.showFloatingControls)
+            .putBoolean("hidePillDuringRecording", c.hidePillDuringRecording)
             .putFloat("floatingPillOpacity", c.floatingPillOpacity)
             .putBoolean("saveTelemetrySidecar", c.saveTelemetrySidecar)
             .putBoolean("studioCanvasEnabled", c.studioCanvasEnabled)

@@ -539,18 +539,29 @@ void GlCompositor::updateCanvasSettings(const CanvasSettings& s) {
 void GlCompositor::onTouchDown(float nx, float ny) {
     std::lock_guard<std::mutex> lock(mutex_);
     cursor_.onTouchDown(nx, ny);
-    zoom_.notifyInteraction(nx, ny);
+    touchDownX_ = nx;
+    touchDownY_ = ny;
+    isDraggingGesture_ = false;
 }
 
 void GlCompositor::onTouchMove(float nx, float ny) {
     std::lock_guard<std::mutex> lock(mutex_);
     cursor_.onTouchMove(nx, ny);
-    zoom_.notifyInteraction(nx, ny);
+    float dx = nx - touchDownX_;
+    float dy = ny - touchDownY_;
+    if (!isDraggingGesture_ && (dx * dx + dy * dy) > (0.032f * 0.032f)) {
+        isDraggingGesture_ = true;
+        zoom_.cancelAutoZoom();
+    }
 }
 
 void GlCompositor::onTouchUp(float nx, float ny) {
     std::lock_guard<std::mutex> lock(mutex_);
     cursor_.onTouchUp(nx, ny);
+    if (!isDraggingGesture_) {
+        zoom_.notifyInteraction(nx, ny);
+    }
+    isDraggingGesture_ = false;
 }
 
 void GlCompositor::onElementFocus(float nx, float ny) {

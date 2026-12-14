@@ -1,5 +1,6 @@
 package com.suvo.prismrec.ui
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -11,6 +12,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +32,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Pause
@@ -39,17 +42,26 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suvo.prismrec.core.RecorderConfig
+import com.suvo.prismrec.core.VideoEditorEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -75,7 +87,7 @@ fun HomeScreen(
     onRequestShizuku: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onRequestOverlay: () -> Unit,
-    onPlayFile: (File) -> Unit,
+    onOpenEditor: (File) -> Unit,
     onDeleteFile: (File) -> Unit
 ) {
     val infinite = rememberInfiniteTransition(label = "tally")
@@ -324,7 +336,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     StatusBadgeButton(
-                        label = if (state.shizukuReady) "Shizuku" else "Shizuku",
+                        label = "Shizuku",
                         active = state.shizukuReady,
                         onClick = onRequestShizuku,
                         modifier = Modifier.weight(1f)
@@ -435,7 +447,7 @@ fun HomeScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "${state.recordings.size} clips",
+                    text = "${state.recordings.size} clips · tap to preview & edit",
                     color = PrismTokens.TextSecondary,
                     fontFamily = PrismFonts.Mono,
                     fontSize = 11.sp
@@ -456,47 +468,108 @@ fun HomeScreen(
             }
         } else {
             items(state.recordings, key = { it.absolutePath }) { file ->
-                PrismPanel {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = file.name,
-                                color = PrismTokens.TextPrimary,
-                                fontFamily = PrismFonts.Body,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = String.format(Locale.US, "%.1f MB", file.length() / (1024f * 1024f)),
-                                color = PrismTokens.TextSecondary,
-                                fontFamily = PrismFonts.Mono,
-                                fontSize = 11.sp
-                            )
-                        }
-                        Row {
-                            IconButton(onClick = { onPlayFile(file) }) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = "Play",
-                                    tint = PrismTokens.TextPrimary
-                                )
-                            }
-                            IconButton(onClick = { onDeleteFile(file) }) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = "Delete",
-                                    tint = PrismTokens.Accent
-                                )
-                            }
-                        }
-                    }
+                CaptureClipCard(
+                    file = file,
+                    onOpenEditor = { onOpenEditor(file) },
+                    onDelete = { onDeleteFile(file) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptureClipCard(
+    file: File,
+    onOpenEditor: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var thumb by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
+    var durationMs by remember(file.absolutePath) { mutableStateOf(0L) }
+
+    LaunchedEffect(file.absolutePath) {
+        val loaded = withContext(Dispatchers.IO) {
+            val t = VideoEditorEngine.extractSingleThumb(file)
+            val m = VideoEditorEngine.probe(file)
+            Pair(t, m.durationMs)
+        }
+        thumb = loaded.first
+        durationMs = loaded.second
+    }
+
+    PrismPanel(
+        modifier = Modifier.bounceClick(scaleDown = 0.98f, onClick = onOpenEditor)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(PrismTokens.SurfaceRaised)
+                    .border(1.dp, PrismTokens.Hairline, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb!!.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = PrismTokens.TextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                Text(
+                    text = file.name,
+                    color = PrismTokens.TextPrimary,
+                    fontFamily = PrismFonts.Body,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "%s · %.1f MB",
+                        formatDuration(durationMs),
+                        file.length() / (1024f * 1024f)
+                    ),
+                    color = PrismTokens.TextSecondary,
+                    fontFamily = PrismFonts.Mono,
+                    fontSize = 11.sp
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onOpenEditor) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCut,
+                        contentDescription = "Preview & Edit",
+                        tint = PrismTokens.Amber
+                    )
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Delete",
+                        tint = PrismTokens.Accent
+                    )
                 }
             }
         }
@@ -551,7 +624,7 @@ private fun StatusBadgeButton(
 }
 
 private fun formatDuration(ms: Long): String {
-    val totalSec = ms / 1000L
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val min = totalSec / 60L
     val sec = totalSec % 60L
     return String.format(Locale.US, "%02d:%02d", min, sec)

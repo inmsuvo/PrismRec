@@ -137,7 +137,7 @@ fun PrismTheme(content: @Composable () -> Unit) {
     )
 }
 
-fun Modifier.bounceClick(scaleDown: Float = 0.96f, onClick: () -> Unit): Modifier = composed {
+fun Modifier.bounceClick(scaleDown: Float = 0.96f, enabled: Boolean = true, onClick: () -> Unit): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (pressed) scaleDown else 1f,
@@ -163,6 +163,7 @@ fun Modifier.bounceClick(scaleDown: Float = 0.96f, onClick: () -> Unit): Modifie
             }
         }
         .clickable(
+            enabled = enabled,
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
             onClick = onClick

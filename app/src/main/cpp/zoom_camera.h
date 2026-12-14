@@ -4,9 +4,9 @@ namespace prismrec {
 
 struct ZoomSettings {
     bool autoZoomEnabled = true;
-    float targetScale = 1.85f;
+    float targetScale = 1.65f;
     float smoothSpeed = 6.5f;
-    float idleResetSec = 2.8f;
+    float idleResetSec = 1.8f;
     bool followCursor = true;
 };
 
@@ -23,6 +23,7 @@ public:
     void reset();
     void updateSettings(const ZoomSettings& settings);
     void notifyInteraction(float normX, float normY);
+    void cancelAutoZoom();
     void setManualZoom(bool enabled, float normX, float normY);
     void toggleManualZoom(float normX, float normY);
     void step(float dtSec, float cursorX, float cursorY, bool cursorVisible);

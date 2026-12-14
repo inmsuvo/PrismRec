@@ -19,6 +19,7 @@ import android.os.Looper;
 import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 
 import com.suvo.prismrec.R;
@@ -31,6 +32,7 @@ public final class RecordingService extends Service {
     public static final String ACTION_START = "com.suvo.prismrec.action.START";
     public static final String ACTION_STOP = "com.suvo.prismrec.action.STOP";
     public static final String ACTION_TOGGLE_PAUSE = "com.suvo.prismrec.action.TOGGLE_PAUSE";
+    public static final String ACTION_TOGGLE_PILL = "com.suvo.prismrec.action.TOGGLE_PILL";
     public static final String EXTRA_RESULT_CODE = "result_code";
     public static final String EXTRA_RESULT_DATA = "result_data";
 
@@ -53,11 +55,21 @@ public final class RecordingService extends Service {
     private ScreenRecorderEngine engine;
     private FloatingOverlayController overlay;
     private RecorderConfig activeConfig;
+    private boolean pillCurrentlyVisible = false;
 
     public static void setStatusListener(StatusListener listener) {
         statusListener = listener;
         if (listener != null) {
             listener.onStatusChanged(recordingActive, pausedActive, elapsedMsActive, zoomActive, lastSavedFile, lastErrorMsg);
+        }
+    }
+
+    public static void setLastDiagnostic(String msg) {
+        lastErrorMsg = msg != null ? msg : "";
+        StatusListener l = statusListener;
+        if (l != null) {
+            new Handler(Looper.getMainLooper()).post(() -> l.onStatusChanged(
+                recordingActive, pausedActive, elapsedMsActive, zoomActive, lastSavedFile, lastErrorMsg));
         }
     }
 
@@ -78,30 +90,47 @@ public final class RecordingService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null) return START_NOT_STICKY;
-        String action = intent.getAction();
-        if (ACTION_STOP.equals(action)) {
-            stopRecording();
-            return START_NOT_STICKY;
-        }
-        if (ACTION_TOGGLE_PAUSE.equals(action)) {
-            if (engine != null) {
-                engine.togglePause();
-                if (overlay != null) overlay.updatePausedState(engine.isPaused());
-            }
-            return START_STICKY;
-        }
-        if (ACTION_START.equals(action)) {
-            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
-            Intent resultData = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                ? intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent.class)
-                : intent.getParcelableExtra(EXTRA_RESULT_DATA);
-            if (resultCode != 0 && resultData != null) {
-                startRecording(resultCode, resultData);
-            } else {
-                reportError("Permission token missing (code=" + resultCode + ")");
+        try {
+            if (intent == null) {
+                reportError("Service received null intent");
                 stopSelf();
+                return START_NOT_STICKY;
             }
+            String action = intent.getAction();
+            if (ACTION_STOP.equals(action)) {
+                stopRecording();
+                return START_NOT_STICKY;
+            }
+            if (ACTION_TOGGLE_PAUSE.equals(action)) {
+                if (engine != null) {
+                    engine.togglePause();
+                    boolean isP = engine.isPaused();
+                    if (overlay != null) overlay.updatePausedState(isP);
+                    updateNotification(isP, pillCurrentlyVisible);
+                }
+                return START_STICKY;
+            }
+            if (ACTION_TOGGLE_PILL.equals(action)) {
+                if (overlay != null) {
+                    mainHandler.post(() -> overlay.togglePillVisibility());
+                }
+                return START_STICKY;
+            }
+            if (ACTION_START.equals(action)) {
+                int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
+                Intent resultData = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                    ? intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent.class)
+                    : intent.getParcelableExtra(EXTRA_RESULT_DATA);
+                if (resultCode != 0 && resultData != null) {
+                    startRecording(resultCode, resultData);
+                } else {
+                    reportError("Permission token missing (code=" + resultCode + ", data=" + (resultData != null) + ")");
+                    stopSelf();
+                }
+            }
+        } catch (Throwable t) {
+            reportError("onStartCommand error: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            stopSelf();
         }
         return START_STICKY;
     }
@@ -115,26 +144,28 @@ public final class RecordingService extends Service {
 
     private void startRecording(int resultCode, Intent resultData) {
         try {
-            lastErrorMsg = "";
+            lastErrorMsg = "Step 1: Calling startForeground";
+            notifyListener();
+
             activeConfig = new ConfigStore(this).load();
             boolean hasAudioPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
 
-            Notification notif = buildNotification(false);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-                if (hasAudioPerm && (activeConfig.recordMicAudio || activeConfig.recordInternalAudio)) {
-                    fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-                }
-                try {
-                    startForeground(NOTIF_ID, notif, fgsType);
-                } catch (SecurityException se) {
-                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-                    hasAudioPerm = false;
-                }
-            } else {
-                startForeground(NOTIF_ID, notif);
+            pillCurrentlyVisible = activeConfig.showFloatingControls && !activeConfig.hidePillDuringRecording;
+            Notification notif = buildNotification(false, pillCurrentlyVisible);
+            int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            if (hasAudioPerm && (activeConfig.recordMicAudio || activeConfig.recordInternalAudio)) {
+                fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
             }
+            try {
+                ServiceCompat.startForeground(this, NOTIF_ID, notif, fgsType);
+            } catch (SecurityException se) {
+                ServiceCompat.startForeground(this, NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+                hasAudioPerm = false;
+            }
+
+            lastErrorMsg = "Step 2: Acquiring MediaProjection";
+            notifyListener();
 
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             if (mpm == null) {
@@ -145,16 +176,19 @@ public final class RecordingService extends Service {
             }
             MediaProjection projection = mpm.getMediaProjection(resultCode, resultData);
             if (projection == null) {
-                reportError("Failed to acquire MediaProjection token");
+                reportError("getMediaProjection returned null");
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
                 return;
             }
 
+            lastErrorMsg = "Step 3: Starting ScreenRecorderEngine";
+            notifyListener();
+
             engine = new ScreenRecorderEngine(this, activeConfig, new ScreenRecorderEngine.Callback() {
                 @Override
                 public void onStage(String stage) {
-                    lastErrorMsg = "Starting: " + stage;
+                    lastErrorMsg = "Step: " + stage;
                     notifyListener();
                 }
 
@@ -171,7 +205,9 @@ public final class RecordingService extends Service {
                             public void onTogglePause() {
                                 if (engine != null) {
                                     engine.togglePause();
-                                    if (overlay != null) overlay.updatePausedState(engine.isPaused());
+                                    boolean isP = engine.isPaused();
+                                    if (overlay != null) overlay.updatePausedState(isP);
+                                    updateNotification(isP, pillCurrentlyVisible);
                                 }
                             }
 
@@ -188,6 +224,12 @@ public final class RecordingService extends Service {
                             @Override
                             public void onStop() {
                                 stopRecording();
+                            }
+
+                            @Override
+                            public void onPillVisibilityChanged(boolean visible) {
+                                pillCurrentlyVisible = visible;
+                                updateNotification(pausedActive, visible);
                             }
 
                             @Override
@@ -268,7 +310,14 @@ public final class RecordingService extends Service {
         }
     }
 
-    private Notification buildNotification(boolean isPaused) {
+    private void updateNotification(boolean isPaused, boolean pillShown) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm != null) {
+            nm.notify(NOTIF_ID, buildNotification(isPaused, pillShown));
+        }
+    }
+
+    private Notification buildNotification(boolean isPaused, boolean pillShown) {
         Intent openIntent = new Intent(this, MainActivity.class);
         PendingIntent openPi = PendingIntent.getActivity(
             this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -281,6 +330,10 @@ public final class RecordingService extends Service {
         PendingIntent pausePi = PendingIntent.getService(
             this, 2, pauseIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
+        Intent pillIntent = new Intent(this, RecordingService.class).setAction(ACTION_TOGGLE_PILL);
+        PendingIntent pillPi = PendingIntent.getService(
+            this, 3, pillIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_record)
             .setContentTitle("PrismRec Active")
@@ -288,6 +341,7 @@ public final class RecordingService extends Service {
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(R.drawable.ic_notif_record, isPaused ? "Resume" : "Pause", pausePi)
+            .addAction(R.drawable.ic_notif_record, pillShown ? "Hide Pill" : "Show Pill", pillPi)
             .addAction(R.drawable.ic_notif_stop, "Stop", stopPi)
             .build();
     }

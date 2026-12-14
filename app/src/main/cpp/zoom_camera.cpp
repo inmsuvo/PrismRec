@@ -45,6 +45,16 @@ void ZoomCamera::notifyInteraction(float normX, float normY) {
     desiredZoom_ = clampf(settings_.targetScale, 1.2f, 3.0f);
 }
 
+void ZoomCamera::cancelAutoZoom() {
+    if (manualLocked_) {
+        return;
+    }
+    desiredZoom_ = 1.0f;
+    desiredCenterX_ = 0.5f;
+    desiredCenterY_ = 0.5f;
+    idleTimerSec_ = 0.0f;
+}
+
 void ZoomCamera::setManualZoom(bool enabled, float normX, float normY) {
     manualLocked_ = enabled;
     idleTimerSec_ = 0.0f;
@@ -64,35 +74,42 @@ void ZoomCamera::toggleManualZoom(float normX, float normY) {
 }
 
 void ZoomCamera::step(float dtSec, float cursorX, float cursorY, bool cursorVisible) {
-    float dt = clampf(dtSec, 0.001f, 0.05f);
+    float dt = clampf(dtSec, 0.001f, 0.25f);
+    float resetSec = clampf(settings_.idleResetSec, 0.8f, 10.0f);
 
     if (!manualLocked_) {
         if (settings_.autoZoomEnabled && desiredZoom_ > 1.01f) {
             idleTimerSec_ += dt;
-            if (idleTimerSec_ >= settings_.idleResetSec) {
+            if (idleTimerSec_ >= resetSec) {
                 desiredZoom_ = 1.0f;
                 desiredCenterX_ = 0.5f;
                 desiredCenterY_ = 0.5f;
+                idleTimerSec_ = 0.0f;
             } else if (settings_.followCursor && cursorVisible) {
-                desiredCenterX_ = cursorX;
-                desiredCenterY_ = cursorY;
+                desiredCenterX_ = clampf(cursorX, 0.0f, 1.0f);
+                desiredCenterY_ = clampf(cursorY, 0.0f, 1.0f);
             }
         } else if (!settings_.autoZoomEnabled) {
             desiredZoom_ = 1.0f;
             desiredCenterX_ = 0.5f;
             desiredCenterY_ = 0.5f;
+            idleTimerSec_ = 0.0f;
         }
     } else if (settings_.followCursor && cursorVisible) {
-        desiredCenterX_ = cursorX;
-        desiredCenterY_ = cursorY;
+        desiredCenterX_ = clampf(cursorX, 0.0f, 1.0f);
+        desiredCenterY_ = clampf(cursorY, 0.0f, 1.0f);
     }
 
-    float speed = clampf(settings_.smoothSpeed, 2.0f, 18.0f);
+    float baseSpeed = clampf(settings_.smoothSpeed, 2.0f, 18.0f);
+    float speed = (desiredZoom_ < viewport_.zoom) ? (baseSpeed * 0.9f) : baseSpeed;
     float alpha = 1.0f - std::exp(-speed * dt);
 
     viewport_.zoom += (desiredZoom_ - viewport_.zoom) * alpha;
-    if (std::fabs(viewport_.zoom - 1.0f) < 0.002f && desiredZoom_ <= 1.001f) {
+    if (std::fabs(viewport_.zoom - 1.0f) < 0.004f && desiredZoom_ <= 1.001f) {
         viewport_.zoom = 1.0f;
+        viewport_.centerX = 0.5f;
+        viewport_.centerY = 0.5f;
+        return;
     }
 
     float halfSpan = 0.5f / std::max(1.0f, viewport_.zoom);

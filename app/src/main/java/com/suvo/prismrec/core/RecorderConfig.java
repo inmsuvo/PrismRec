@@ -42,24 +42,25 @@ public final class RecorderConfig {
     public boolean cursorClickRipple = true;
     public boolean cursorSwipeTrail = true;
     public boolean cursorShadow = true;
-    public int cursorAccentArgb = 0xFF00D1FF;
+    public int cursorAccentArgb = 0xFFFF521B;
     public int touchCaptureMode = TOUCH_MODE_AUTO;
 
     public boolean autoZoomEnabled = true;
-    public float autoZoomScale = 1.85f;
+    public float autoZoomScale = 1.65f;
     public float autoZoomSpeed = 6.5f;
-    public float autoZoomIdleResetSec = 2.8f;
+    public float autoZoomIdleResetSec = 1.8f;
     public boolean autoZoomFollowCursor = true;
 
     public boolean liveDrawEnabled = true;
     public int defaultDrawTool = TOOL_PEN;
     public float drawStrokeWidthPx = 8.0f;
-    public int drawColorArgb = 0xFFFF3B5C;
+    public int drawColorArgb = 0xFFFF521B;
     public float laserFadeSec = 2.0f;
 
     public boolean autoBlurPasswords = true;
     public boolean showFloatingControls = true;
-    public float floatingPillOpacity = 0.85f;
+    public boolean hidePillDuringRecording = false;
+    public float floatingPillOpacity = 0.45f;
     public boolean saveTelemetrySidecar = true;
 
     public boolean studioCanvasEnabled = false;
@@ -99,6 +100,7 @@ public final class RecorderConfig {
         c.laserFadeSec = this.laserFadeSec;
         c.autoBlurPasswords = this.autoBlurPasswords;
         c.showFloatingControls = this.showFloatingControls;
+        c.hidePillDuringRecording = this.hidePillDuringRecording;
         c.floatingPillOpacity = this.floatingPillOpacity;
         c.saveTelemetrySidecar = this.saveTelemetrySidecar;
         c.studioCanvasEnabled = this.studioCanvasEnabled;
@@ -118,7 +120,8 @@ public final class RecorderConfig {
         c.cursorClickRipple = true;
         c.cursorSwipeTrail = true;
         c.autoZoomEnabled = true;
-        c.autoZoomScale = 1.9f;
+        c.autoZoomScale = 1.65f;
+        c.autoZoomIdleResetSec = 1.8f;
         c.liveDrawEnabled = true;
         c.studioCanvasEnabled = true;
         c.studioCanvasTheme = 0;
@@ -135,8 +138,9 @@ public final class RecorderConfig {
         c.cursorClickRipple = true;
         c.cursorSwipeTrail = true;
         c.autoZoomEnabled = true;
-        c.autoZoomScale = 2.1f;
+        c.autoZoomScale = 1.85f;
         c.autoZoomSpeed = 8.0f;
+        c.autoZoomIdleResetSec = 1.6f;
         c.studioCanvasEnabled = true;
         c.studioCanvasPadding = 0.045f;
         c.studioCanvasTheme = 2;

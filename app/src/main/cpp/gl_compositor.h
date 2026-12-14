@@ -116,6 +116,9 @@ private:
     CanvasSettings canvas_{};
     std::vector<DrawStroke> strokes_;
     std::vector<BlurRect> blurRects_;
+    float touchDownX_ = 0.5f;
+    float touchDownY_ = 0.5f;
+    bool isDraggingGesture_ = false;
 };
 
 }

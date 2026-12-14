@@ -323,10 +323,10 @@ fun SettingsScreen(
                     2 -> {
                         item {
                             PrismPanel {
-                                PrismSectionTitle("Smart Auto-Focus Zoom", "Smooth camera zoom & pan on interactions")
+                                PrismSectionTitle("Smart Auto-Focus Zoom", "Zooms on taps, auto-resets on scroll or idle")
                                 PrismToggleRow(
                                     title = "Enable Auto-Zoom",
-                                    subtitle = "Automatically zoom into active tap areas",
+                                    subtitle = "Only zooms on clean taps (ignores scrolling & swipes)",
                                     checked = config.autoZoomEnabled,
                                     onCheckedChange = { onConfigChange(config.copy().apply { autoZoomEnabled = it }) }
                                 )
@@ -336,6 +336,17 @@ fun SettingsScreen(
                                     exit = shrinkVertically() + fadeOut()
                                 ) {
                                     Column {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf(1.35f to "1.35x", 1.65f to "1.65x", 2.0f to "2.0x", 2.5f to "2.5x").forEach { (scale, lbl) ->
+                                                PrismOptionChip(
+                                                    label = lbl,
+                                                    selected = kotlin.math.abs(config.autoZoomScale - scale) < 0.08f,
+                                                    onClick = { onConfigChange(config.copy().apply { autoZoomScale = scale }) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
                                         PrismDivider()
                                         PrismSliderRow(
                                             title = "Zoom Magnification",
@@ -442,21 +453,27 @@ fun SettingsScreen(
                                     onCheckedChange = { onConfigChange(config.copy().apply { autoBlurPasswords = it }) }
                                 )
                                 PrismToggleRow(
+                                    title = "Hide Pill in Recording (Stealth)",
+                                    subtitle = "Keeps video 100% clean; control via Notification bar",
+                                    checked = config.hidePillDuringRecording,
+                                    onCheckedChange = { onConfigChange(config.copy().apply { hidePillDuringRecording = it }) }
+                                )
+                                PrismToggleRow(
                                     title = "Show Floating Controls",
-                                    subtitle = "Keep draggable pill visible while recording",
+                                    subtitle = "Compact edge bubble that expands into icons",
                                     checked = config.showFloatingControls,
                                     onCheckedChange = { onConfigChange(config.copy().apply { showFloatingControls = it }) }
                                 )
                                 AnimatedVisibility(
-                                    visible = config.showFloatingControls,
+                                    visible = config.showFloatingControls && !config.hidePillDuringRecording,
                                     enter = expandVertically() + fadeIn(),
                                     exit = shrinkVertically() + fadeOut()
                                 ) {
                                     PrismSliderRow(
-                                        title = "Floating Pill Opacity",
+                                        title = "Idle Bubble Opacity",
                                         valueLabel = "${(config.floatingPillOpacity * 100).roundToInt()}%",
                                         value = config.floatingPillOpacity,
-                                        range = 0.25f..1.0f,
+                                        range = 0.22f..0.95f,
                                         onValueChange = { onConfigChange(config.copy().apply { floatingPillOpacity = it }) }
                                     )
                                 }

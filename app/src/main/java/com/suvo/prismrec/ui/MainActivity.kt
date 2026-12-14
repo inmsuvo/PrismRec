@@ -8,9 +8,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -52,6 +55,8 @@ class MainActivity : ComponentActivity() {
     private var configState by mutableStateOf(RecorderConfig())
     private var uiState by mutableStateOf(StudioUiState())
     private var activeTab by mutableIntStateOf(0)
+    private var editingFile by mutableStateOf<File?>(null)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val statusListener = RecordingService.StatusListener { recording, paused, elapsedMs, zoom, _, lastError ->
         uiState = uiState.copy(
@@ -72,15 +77,24 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK && result.data != null) {
-            uiState = uiState.copy(lastError = "Launching capture service...")
-            val svc = Intent(this, RecordingService::class.java).apply {
-                action = RecordingService.ACTION_START
-                putExtra(RecordingService.EXTRA_RESULT_CODE, result.resultCode)
-                putExtra(RecordingService.EXTRA_RESULT_DATA, result.data)
+            val dataCopy = Intent(result.data)
+            RecordingService.setLastDiagnostic("Step 0: Projection granted, starting service...")
+            mainHandler.post {
+                try {
+                    val svc = Intent(this, RecordingService::class.java).apply {
+                        action = RecordingService.ACTION_START
+                        putExtra(RecordingService.EXTRA_RESULT_CODE, result.resultCode)
+                        putExtra(RecordingService.EXTRA_RESULT_DATA, dataCopy)
+                    }
+                    ContextCompat.startForegroundService(this, svc)
+                } catch (t: Throwable) {
+                    val err = "startForegroundService failed: ${t.javaClass.simpleName}: ${t.message}"
+                    RecordingService.setLastDiagnostic(err)
+                    Toast.makeText(this, err, Toast.LENGTH_LONG).show()
+                }
             }
-            ContextCompat.startForegroundService(this, svc)
         } else {
-            uiState = uiState.copy(lastError = "Screen capture permission denied (code=${result.resultCode})")
+            RecordingService.setLastDiagnostic("Screen capture cancelled (code=${result.resultCode}, hasData=${result.data != null})")
         }
     }
 
@@ -104,95 +118,119 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             PrismTheme {
-                Scaffold(
-                    containerColor = PrismTokens.Bg,
-                    bottomBar = {
-                        NavigationBar(
-                            containerColor = PrismTokens.Surface,
-                            contentColor = PrismTokens.TextPrimary
-                        ) {
-                            NavigationBarItem(
-                                selected = activeTab == 0,
-                                onClick = { activeTab = 0 },
-                                icon = { Icon(Icons.Default.Videocam, contentDescription = "Studio") },
-                                label = {
-                                    Text(
-                                        text = "Studio",
-                                        fontFamily = PrismFonts.Body
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = PrismTokens.Accent,
-                                    selectedTextColor = PrismTokens.Accent,
-                                    indicatorColor = PrismTokens.Accent.copy(alpha = 0.14f),
-                                    unselectedIconColor = PrismTokens.TextSecondary,
-                                    unselectedTextColor = PrismTokens.TextSecondary
-                                )
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == 1,
-                                onClick = { activeTab = 1 },
-                                icon = { Icon(Icons.Default.Tune, contentDescription = "Controls") },
-                                label = {
-                                    Text(
-                                        text = "Controls",
-                                        fontFamily = PrismFonts.Body
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = PrismTokens.Accent,
-                                    selectedTextColor = PrismTokens.Accent,
-                                    indicatorColor = PrismTokens.Accent.copy(alpha = 0.14f),
-                                    unselectedIconColor = PrismTokens.TextSecondary,
-                                    unselectedTextColor = PrismTokens.TextSecondary
-                                )
-                            )
-                        }
-                    }
-                ) { innerPadding ->
-                    Box(modifier = Modifier.padding(innerPadding)) {
-                        AnimatedContent(
-                            targetState = activeTab,
-                            transitionSpec = {
-                                val dir = if (targetState > initialState) 1 else -1
-                                (slideInHorizontally(tween(240)) { dir * it / 5 } + fadeIn(tween(220))) togetherWith
-                                    (slideOutHorizontally(tween(180)) { -dir * it / 5 } + fadeOut(tween(180)))
-                            },
-                            label = "mainTab"
-                        ) { tab ->
-                            if (tab == 0) {
-                                HomeScreen(
-                                    config = configState,
-                                    state = uiState,
-                                    onConfigChange = { updateConfig(it) },
-                                    onStartOrStop = { handleStartOrStop() },
-                                    onTogglePause = {
-                                        startService(Intent(this@MainActivity, RecordingService::class.java).apply {
-                                            action = RecordingService.ACTION_TOGGLE_PAUSE
-                                        })
-                                    },
-                                    onRequestShizuku = { requestShizukuPermission() },
-                                    onOpenAccessibility = {
-                                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                    },
-                                    onRequestOverlay = {
-                                        if (!Settings.canDrawOverlays(this@MainActivity)) {
-                                            startActivity(
-                                                Intent(
-                                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                                    Uri.parse("package:$packageName")
-                                                )
+                BackHandler(enabled = editingFile != null) {
+                    editingFile = null
+                }
+
+                AnimatedContent(
+                    targetState = editingFile,
+                    transitionSpec = {
+                        fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                    },
+                    label = "rootRoute"
+                ) { clip ->
+                    if (clip != null) {
+                        VideoEditorScreen(
+                            file = clip,
+                            onBack = { editingFile = null },
+                            onShare = { shareRecording(it) },
+                            onExportCreated = { created ->
+                                refreshEnvironmentState()
+                                editingFile = created
+                            }
+                        )
+                    } else {
+                        Scaffold(
+                            containerColor = PrismTokens.Bg,
+                            bottomBar = {
+                                NavigationBar(
+                                    containerColor = PrismTokens.Surface,
+                                    contentColor = PrismTokens.TextPrimary
+                                ) {
+                                    NavigationBarItem(
+                                        selected = activeTab == 0,
+                                        onClick = { activeTab = 0 },
+                                        icon = { Icon(Icons.Default.Videocam, contentDescription = "Studio") },
+                                        label = {
+                                            Text(
+                                                text = "Studio",
+                                                fontFamily = PrismFonts.Body
                                             )
-                                        }
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = PrismTokens.Accent,
+                                            selectedTextColor = PrismTokens.Accent,
+                                            indicatorColor = PrismTokens.Accent.copy(alpha = 0.14f),
+                                            unselectedIconColor = PrismTokens.TextSecondary,
+                                            unselectedTextColor = PrismTokens.TextSecondary
+                                        )
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == 1,
+                                        onClick = { activeTab = 1 },
+                                        icon = { Icon(Icons.Default.Tune, contentDescription = "Controls") },
+                                        label = {
+                                            Text(
+                                                text = "Controls",
+                                                fontFamily = PrismFonts.Body
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = PrismTokens.Accent,
+                                            selectedTextColor = PrismTokens.Accent,
+                                            indicatorColor = PrismTokens.Accent.copy(alpha = 0.14f),
+                                            unselectedIconColor = PrismTokens.TextSecondary,
+                                            unselectedTextColor = PrismTokens.TextSecondary
+                                        )
+                                    )
+                                }
+                            }
+                        ) { innerPadding ->
+                            Box(modifier = Modifier.padding(innerPadding)) {
+                                AnimatedContent(
+                                    targetState = activeTab,
+                                    transitionSpec = {
+                                        val dir = if (targetState > initialState) 1 else -1
+                                        (slideInHorizontally(tween(240)) { dir * it / 5 } + fadeIn(tween(220))) togetherWith
+                                            (slideOutHorizontally(tween(180)) { -dir * it / 5 } + fadeOut(tween(180)))
                                     },
-                                    onPlayFile = { playRecording(it) },
-                                    onDeleteFile = { deleteRecording(it) }
-                                )
-                            } else {
-                                SettingsScreen(
-                                    config = configState,
-                                    onConfigChange = { updateConfig(it) }
-                                )
+                                    label = "mainTab"
+                                ) { tab ->
+                                    if (tab == 0) {
+                                        HomeScreen(
+                                            config = configState,
+                                            state = uiState,
+                                            onConfigChange = { updateConfig(it) },
+                                            onStartOrStop = { handleStartOrStop() },
+                                            onTogglePause = {
+                                                startService(Intent(this@MainActivity, RecordingService::class.java).apply {
+                                                    action = RecordingService.ACTION_TOGGLE_PAUSE
+                                                })
+                                            },
+                                            onRequestShizuku = { requestShizukuPermission() },
+                                            onOpenAccessibility = {
+                                                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                            },
+                                            onRequestOverlay = {
+                                                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                                                    startActivity(
+                                                        Intent(
+                                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                            Uri.parse("package:$packageName")
+                                                        )
+                                                    )
+                                                }
+                                            },
+                                            onOpenEditor = { editingFile = it },
+                                            onDeleteFile = { deleteRecording(it) }
+                                        )
+                                    } else {
+                                        SettingsScreen(
+                                            config = configState,
+                                            onConfigChange = { updateConfig(it) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -253,7 +291,7 @@ class MainActivity : ComponentActivity() {
             })
             return
         }
-        uiState = uiState.copy(lastError = "")
+        RecordingService.setLastDiagnostic("")
         val needed = mutableListOf<String>()
         if ((configState.recordMicAudio || configState.recordInternalAudio) &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
@@ -273,28 +311,36 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchScreenCapturePrompt() {
-        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+        try {
+            val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projectionLauncher.launch(mpm.createScreenCaptureIntent())
+        } catch (t: Throwable) {
+            val err = "ScreenCaptureIntent failed: ${t.javaClass.simpleName}: ${t.message}"
+            RecordingService.setLastDiagnostic(err)
+            Toast.makeText(this, err, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun loadRecordings(): List<File> {
-        val dir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "PrismRec")
+        val base = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir
+        val dir = File(base, "PrismRec")
         if (!dir.exists()) return emptyList()
         return dir.listFiles { f -> f.isFile && f.name.endsWith(".mp4") }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
     }
 
-    private fun playRecording(file: File) {
+    private fun shareRecording(file: File) {
         try {
             val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "video/mp4")
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "video/mp4"
+                putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(intent)
+            startActivity(Intent.createChooser(intent, "Share Clip"))
         } catch (_: Throwable) {
-            Toast.makeText(this, "No video player found", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Unable to share clip", Toast.LENGTH_SHORT).show()
         }
     }
 

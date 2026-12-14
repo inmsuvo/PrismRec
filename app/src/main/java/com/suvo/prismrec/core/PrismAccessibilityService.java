@@ -66,8 +66,6 @@ public final class PrismAccessibilityService extends AccessibilityService {
 
         int type = event.getEventType();
         if (type == AccessibilityEvent.TYPE_VIEW_CLICKED
-            || type == AccessibilityEvent.TYPE_VIEW_FOCUSED
-            || type == AccessibilityEvent.TYPE_VIEW_SCROLLED
             || type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) {
             if (!bounds.isEmpty()) {
                 float cx = bounds.exactCenterX() / w;
