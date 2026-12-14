@@ -53,6 +53,17 @@ class MainActivity : ComponentActivity() {
     private var uiState by mutableStateOf(StudioUiState())
     private var activeTab by mutableIntStateOf(0)
 
+    private val statusListener = RecordingService.StatusListener { recording, paused, elapsedMs, zoom, _, lastError ->
+        uiState = uiState.copy(
+            isRecording = recording,
+            isPaused = paused,
+            elapsedMs = elapsedMs,
+            currentZoom = zoom,
+            lastError = lastError ?: "",
+            recordings = loadRecordings()
+        )
+    }
+
     private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         refreshEnvironmentState()
     }
@@ -61,12 +72,15 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK && result.data != null) {
+            uiState = uiState.copy(lastError = "Launching capture service...")
             val svc = Intent(this, RecordingService::class.java).apply {
                 action = RecordingService.ACTION_START
                 putExtra(RecordingService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(RecordingService.EXTRA_RESULT_DATA, result.data)
             }
             ContextCompat.startForegroundService(this, svc)
+        } else {
+            uiState = uiState.copy(lastError = "Screen capture permission denied (code=${result.resultCode})")
         }
     }
 
@@ -86,16 +100,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {
         }
 
-        RecordingService.setStatusListener { recording, paused, elapsedMs, zoom, _, lastError ->
-            uiState = uiState.copy(
-                isRecording = recording,
-                isPaused = paused,
-                elapsedMs = elapsedMs,
-                currentZoom = zoom,
-                lastError = lastError ?: "",
-                recordings = loadRecordings()
-            )
-        }
+        RecordingService.setStatusListener(statusListener)
 
         setContent {
             PrismTheme {
@@ -198,6 +203,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        RecordingService.setStatusListener(statusListener)
         refreshEnvironmentState()
     }
 

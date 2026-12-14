@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ScreenRecorderEngine {
 
     public interface Callback {
+        void onStage(String stage);
         void onStarted(String fileName);
         void onStopped(File outputFile, String error);
         void onTick(long elapsedMs, boolean paused, float currentZoom);
@@ -51,6 +52,7 @@ public final class ScreenRecorderEngine {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean paused = new AtomicBoolean(false);
     private final AtomicBoolean frameAvailable = new AtomicBoolean(false);
+    private final AtomicBoolean stoppedBySystem = new AtomicBoolean(false);
     private final Object muxerLock = new Object();
 
     private MediaProjection mediaProjection;
@@ -76,10 +78,12 @@ public final class ScreenRecorderEngine {
 
     private int outWidth = 1080;
     private int outHeight = 1920;
+    private int activeFps = 60;
     private int screenDpi = 420;
     private File outputFile;
     private long pauseStartNs = 0L;
     private long totalPausedNs = 0L;
+    private long startWallMs = 0L;
 
     public ScreenRecorderEngine(Context context, RecorderConfig config, Callback callback) {
         this.context = context.getApplicationContext();
@@ -103,10 +107,13 @@ public final class ScreenRecorderEngine {
         if (!running.compareAndSet(false, true)) return;
         this.mediaProjection = projection;
         this.audioEnabled = hasAudioPermission && (config.recordInternalAudio || config.recordMicAudio);
+        this.activeFps = Math.max(24, config.fps);
+        this.startWallMs = System.currentTimeMillis();
 
         projectionCallback = new MediaProjection.Callback() {
             @Override
             public void onStop() {
+                stoppedBySystem.set(true);
                 stop();
             }
         };
@@ -155,6 +162,10 @@ public final class ScreenRecorderEngine {
         }
     }
 
+    private void emitStage(String stage) {
+        if (callback != null) callback.onStage(stage);
+    }
+
     private void resolveOutputSize() {
         DisplayMetrics dm = new DisplayMetrics();
         WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
@@ -191,30 +202,77 @@ public final class ScreenRecorderEngine {
         return Math.max(16, (v + 8) / 16 * 16);
     }
 
+    private MediaCodec configureVideoEncoderWithFallback() throws Exception {
+        String primaryMime = (config.codec == RecorderConfig.CODEC_HEVC)
+            ? MediaFormat.MIMETYPE_VIDEO_HEVC
+            : MediaFormat.MIMETYPE_VIDEO_AVC;
+
+        String[] mimes = primaryMime.equals(MediaFormat.MIMETYPE_VIDEO_HEVC)
+            ? new String[]{MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC}
+            : new String[]{MediaFormat.MIMETYPE_VIDEO_AVC};
+
+        Throwable lastErr = null;
+        for (String mime : mimes) {
+            int[] fpsCandidates = activeFps > 30 ? new int[]{activeFps, 30} : new int[]{activeFps};
+            for (int tryFps : fpsCandidates) {
+                MediaCodec codec = null;
+                try {
+                    codec = MediaCodec.createEncoderByType(mime);
+                    MediaCodecInfo.VideoCapabilities caps =
+                        codec.getCodecInfo().getCapabilitiesForType(mime).getVideoCapabilities();
+
+                    int w = outWidth;
+                    int h = outHeight;
+                    float scale = 1.0f;
+                    while (caps != null && !caps.isSizeSupported(w, h) && scale > 0.45f) {
+                        scale -= 0.1f;
+                        w = align16(Math.round(outWidth * scale));
+                        h = align16(Math.round(outHeight * scale));
+                    }
+
+                    MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
+                    fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                    int bps = Math.max(4, config.bitrateMbps) * 1_000_000;
+                    if (tryFps < activeFps) {
+                        bps = Math.min(bps, 12_000_000);
+                    }
+                    fmt.setInteger(MediaFormat.KEY_BIT_RATE, bps);
+                    fmt.setInteger(MediaFormat.KEY_FRAME_RATE, tryFps);
+                    fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+
+                    codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    outWidth = w;
+                    outHeight = h;
+                    activeFps = tryFps;
+                    return codec;
+                } catch (Throwable t) {
+                    lastErr = t;
+                    if (codec != null) {
+                        try { codec.release(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        }
+        throw new IllegalStateException("MediaCodec configure failed: " +
+            (lastErr != null ? lastErr.getClass().getSimpleName() + " " + lastErr.getMessage() : "unknown"));
+    }
+
     private void runVideoPipeline(boolean hasAudioPermission) {
         String errorMsg = null;
         try {
-            String mime = (config.codec == RecorderConfig.CODEC_HEVC)
-                ? MediaFormat.MIMETYPE_VIDEO_HEVC
-                : MediaFormat.MIMETYPE_VIDEO_AVC;
-
-            MediaFormat vFmt = MediaFormat.createVideoFormat(mime, outWidth, outHeight);
-            vFmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            vFmt.setInteger(MediaFormat.KEY_BIT_RATE, Math.max(4, config.bitrateMbps) * 1_000_000);
-            vFmt.setInteger(MediaFormat.KEY_FRAME_RATE, config.fps);
-            vFmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-
-            videoCodec = MediaCodec.createEncoderByType(mime);
-            videoCodec.configure(vFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            emitStage("Configuring MediaCodec (" + outWidth + "x" + outHeight + ")");
+            videoCodec = configureVideoEncoderWithFallback();
             Surface encoderSurface = videoCodec.createInputSurface();
             videoCodec.start();
 
+            emitStage("Starting MediaMuxer");
             muxer = new MediaMuxer(outputFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
 
+            emitStage("Initializing OpenGL ES Engine");
             nativeEngine = new NativeEngine();
             int oesTexId = nativeEngine.initSurface(encoderSurface, outWidth, outHeight);
             if (oesTexId <= 0) {
-                throw new IllegalStateException("OpenGL ES compositor init failed");
+                throw new IllegalStateException("OpenGL ES compositor failed (code " + oesTexId + ")");
             }
             nativeEngine.applyConfig(config);
 
@@ -227,6 +285,7 @@ public final class ScreenRecorderEngine {
             surfaceTexture.setOnFrameAvailableListener(st -> frameAvailable.set(true), cbHandler);
             inputSurface = new Surface(surfaceTexture);
 
+            emitStage("Creating VirtualDisplay");
             virtualDisplay = mediaProjection.createVirtualDisplay(
                 "PrismRecDisplay",
                 outWidth,
@@ -286,7 +345,7 @@ public final class ScreenRecorderEngine {
             float[] texMatrix = new float[16];
             Matrix.setIdentityM(texMatrix, 0);
             MediaCodec.BufferInfo vInfo = new MediaCodec.BufferInfo();
-            long framePeriodNs = 1_000_000_000L / Math.max(15, config.fps);
+            long framePeriodNs = 1_000_000_000L / Math.max(15, activeFps);
             long startNs = System.nanoTime();
             long lastStepNs = startNs;
             long lastTickMs = 0L;
@@ -337,15 +396,19 @@ public final class ScreenRecorderEngine {
                 }
             }
         } catch (Throwable t) {
-            errorMsg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+            String msg = t.getMessage();
+            errorMsg = t.getClass().getSimpleName() + (msg != null && !msg.isEmpty() ? ": " + msg : "");
         } finally {
             cleanupResources();
+            if (errorMsg == null && stoppedBySystem.get() && (System.currentTimeMillis() - startWallMs) < 1500L) {
+                errorMsg = "Android stopped MediaProjection immediately after launch";
+            }
             if (errorMsg == null && outputFile != null && outputFile.exists() && outputFile.length() > 0) {
                 exportToMediaStore(outputFile);
                 if (config.saveTelemetrySidecar && telemetry != null) {
                     File sidecar = new File(outputFile.getParentFile(),
                         outputFile.getName().replace(".mp4", ".prismrec.json"));
-                    telemetry.writeToFile(sidecar, outWidth, outHeight, config.fps);
+                    telemetry.writeToFile(sidecar, outWidth, outHeight, activeFps);
                 }
             }
             if (callback != null) {

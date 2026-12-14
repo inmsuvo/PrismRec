@@ -111,6 +111,32 @@ void main() {
 }
 )";
 
+constexpr const char* kScreenVertEs2 = R"(
+attribute vec2 aPos;
+attribute vec2 aUv;
+varying vec2 vOutUv;
+void main() {
+    vOutUv = aUv;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+)";
+
+constexpr const char* kScreenFragEs2 = R"(
+#extension GL_OES_EGL_image_external : require
+precision highp float;
+varying vec2 vOutUv;
+uniform samplerExternalOES uTex;
+uniform mat4 uTexMatrix;
+uniform float uZoom;
+uniform vec2 uZoomCenter;
+void main() {
+    vec2 zoomedUv = clamp((vOutUv - vec2(0.5)) / max(1.0, uZoom) + uZoomCenter, vec2(0.0), vec2(1.0));
+    vec2 st = vec2(zoomedUv.x, 1.0 - zoomedUv.y);
+    vec4 transformed = uTexMatrix * vec4(st, 0.0, 1.0);
+    gl_FragColor = texture2D(uTex, transformed.xy);
+}
+)";
+
 constexpr const char* kSolidVert = R"(#version 300 es
 layout(location = 0) in vec2 aPos;
 void main() {
@@ -311,11 +337,11 @@ int GlCompositor::init(ANativeWindow* window, int width, int height) {
 
     if (!initEgl(window)) {
         release();
-        return -1;
+        return -2;
     }
     if (!initShaders()) {
         release();
-        return -1;
+        return -6;
     }
 
     glGenTextures(1, &oesTexId_);
@@ -460,6 +486,9 @@ GLuint GlCompositor::linkProgram(const char* vertSrc, const char* fragSrc) {
 
 bool GlCompositor::initShaders() {
     screenProg_ = linkProgram(kScreenVert, kScreenFrag);
+    if (!screenProg_) {
+        screenProg_ = linkProgram(kScreenVertEs2, kScreenFragEs2);
+    }
     solidProg_ = linkProgram(kSolidVert, kSolidFrag);
     cursorProg_ = linkProgram(kCursorVert, kCursorFrag);
     return screenProg_ != 0 && solidProg_ != 0 && cursorProg_ != 0;

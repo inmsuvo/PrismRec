@@ -93,140 +93,160 @@ public final class RecordingService extends Service {
         }
         if (ACTION_START.equals(action)) {
             int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
-            Intent resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA);
+            Intent resultData = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                ? intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent.class)
+                : intent.getParcelableExtra(EXTRA_RESULT_DATA);
             if (resultCode != 0 && resultData != null) {
                 startRecording(resultCode, resultData);
             } else {
-                lastErrorMsg = "MediaProjection permission data missing";
-                notifyListener();
+                reportError("Permission token missing (code=" + resultCode + ")");
                 stopSelf();
             }
         }
         return START_STICKY;
     }
 
-    private void startRecording(int resultCode, Intent resultData) {
-        lastErrorMsg = "";
-        activeConfig = new ConfigStore(this).load();
-        boolean hasAudioPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED;
+    private void reportError(String msg) {
+        lastErrorMsg = msg;
+        recordingActive = false;
+        notifyListener();
+        mainHandler.post(() -> Toast.makeText(RecordingService.this, msg, Toast.LENGTH_LONG).show());
+    }
 
-        Notification notif = buildNotification(false);
+    private void startRecording(int resultCode, Intent resultData) {
         try {
+            lastErrorMsg = "";
+            activeConfig = new ConfigStore(this).load();
+            boolean hasAudioPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+
+            Notification notif = buildNotification(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
                 if (hasAudioPerm && (activeConfig.recordMicAudio || activeConfig.recordInternalAudio)) {
                     fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
                 }
-                startForeground(NOTIF_ID, notif, fgsType);
+                try {
+                    startForeground(NOTIF_ID, notif, fgsType);
+                } catch (SecurityException se) {
+                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+                    hasAudioPerm = false;
+                }
             } else {
                 startForeground(NOTIF_ID, notif);
             }
-        } catch (Throwable t) {
-            lastErrorMsg = "Foreground service error: " + t.getMessage();
-            notifyListener();
-            Toast.makeText(this, lastErrorMsg, Toast.LENGTH_LONG).show();
-            stopSelf();
-            return;
-        }
 
-        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-        if (mpm == null) {
-            lastErrorMsg = "MediaProjectionManager unavailable";
-            notifyListener();
-            stopSelf();
-            return;
-        }
-        MediaProjection projection = mpm.getMediaProjection(resultCode, resultData);
-        if (projection == null) {
-            lastErrorMsg = "Failed to acquire MediaProjection token";
-            notifyListener();
-            Toast.makeText(this, lastErrorMsg, Toast.LENGTH_LONG).show();
-            stopSelf();
-            return;
-        }
-
-        engine = new ScreenRecorderEngine(this, activeConfig, new ScreenRecorderEngine.Callback() {
-            @Override
-            public void onStarted(String fileName) {
-                recordingActive = true;
-                pausedActive = false;
-                elapsedMsActive = 0L;
-                lastErrorMsg = "";
-                notifyListener();
-                mainHandler.post(() -> {
-                    overlay = new FloatingOverlayController(RecordingService.this, new FloatingOverlayController.Actions() {
-                        @Override
-                        public void onTogglePause() {
-                            if (engine != null) {
-                                engine.togglePause();
-                                if (overlay != null) overlay.updatePausedState(engine.isPaused());
-                            }
-                        }
-
-                        @Override
-                        public void onToggleZoom() {
-                            if (engine != null) engine.toggleManualZoom();
-                        }
-
-                        @Override
-                        public void onBookmark() {
-                            if (engine != null) engine.addBookmark();
-                        }
-
-                        @Override
-                        public void onStop() {
-                            stopRecording();
-                        }
-
-                        @Override
-                        public NativeEngine getEngine() {
-                            return engine != null ? engine.getNativeEngine() : null;
-                        }
-
-                        @Override
-                        public RecorderConfig getConfig() {
-                            return activeConfig;
-                        }
-                    });
-                    overlay.show();
-                });
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) {
+                reportError("MediaProjectionManager unavailable");
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
+                return;
+            }
+            MediaProjection projection = mpm.getMediaProjection(resultCode, resultData);
+            if (projection == null) {
+                reportError("Failed to acquire MediaProjection token");
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
+                return;
             }
 
-            @Override
-            public void onStopped(File outputFile, String error) {
-                recordingActive = false;
-                pausedActive = false;
-                zoomActive = 1.0f;
-                if (error != null && !error.isEmpty()) {
-                    lastErrorMsg = error;
-                } else if (outputFile != null) {
-                    lastSavedFile = outputFile.getName();
+            engine = new ScreenRecorderEngine(this, activeConfig, new ScreenRecorderEngine.Callback() {
+                @Override
+                public void onStage(String stage) {
+                    lastErrorMsg = "Starting: " + stage;
+                    notifyListener();
                 }
-                notifyListener();
-                mainHandler.post(() -> {
+
+                @Override
+                public void onStarted(String fileName) {
+                    recordingActive = true;
+                    pausedActive = false;
+                    elapsedMsActive = 0L;
+                    lastErrorMsg = "";
+                    notifyListener();
+                    mainHandler.post(() -> {
+                        overlay = new FloatingOverlayController(RecordingService.this, new FloatingOverlayController.Actions() {
+                            @Override
+                            public void onTogglePause() {
+                                if (engine != null) {
+                                    engine.togglePause();
+                                    if (overlay != null) overlay.updatePausedState(engine.isPaused());
+                                }
+                            }
+
+                            @Override
+                            public void onToggleZoom() {
+                                if (engine != null) engine.toggleManualZoom();
+                            }
+
+                            @Override
+                            public void onBookmark() {
+                                if (engine != null) engine.addBookmark();
+                            }
+
+                            @Override
+                            public void onStop() {
+                                stopRecording();
+                            }
+
+                            @Override
+                            public NativeEngine getEngine() {
+                                return engine != null ? engine.getNativeEngine() : null;
+                            }
+
+                            @Override
+                            public RecorderConfig getConfig() {
+                                return activeConfig;
+                            }
+                        });
+                        overlay.show();
+                    });
+                }
+
+                @Override
+                public void onStopped(File outputFile, String error) {
+                    recordingActive = false;
+                    pausedActive = false;
+                    zoomActive = 1.0f;
                     if (error != null && !error.isEmpty()) {
-                        Toast.makeText(RecordingService.this, "Capture error: " + error, Toast.LENGTH_LONG).show();
+                        lastErrorMsg = error;
+                    } else {
+                        lastErrorMsg = "";
+                        if (outputFile != null) {
+                            lastSavedFile = outputFile.getName();
+                        }
                     }
-                    if (overlay != null) {
-                        overlay.hide();
-                        overlay = null;
-                    }
-                    stopForeground(STOP_FOREGROUND_REMOVE);
-                    stopSelf();
-                });
-            }
+                    notifyListener();
+                    mainHandler.post(() -> {
+                        if (error != null && !error.isEmpty()) {
+                            Toast.makeText(RecordingService.this, "Capture error: " + error, Toast.LENGTH_LONG).show();
+                        }
+                        if (overlay != null) {
+                            overlay.hide();
+                            overlay = null;
+                        }
+                        stopForeground(STOP_FOREGROUND_REMOVE);
+                        stopSelf();
+                    });
+                }
 
-            @Override
-            public void onTick(long elapsedMs, boolean paused, float currentZoom) {
-                elapsedMsActive = elapsedMs;
-                pausedActive = paused;
-                zoomActive = currentZoom;
-                notifyListener();
-            }
-        });
+                @Override
+                public void onTick(long elapsedMs, boolean paused, float currentZoom) {
+                    elapsedMsActive = elapsedMs;
+                    pausedActive = paused;
+                    zoomActive = currentZoom;
+                    notifyListener();
+                }
+            });
 
-        engine.start(projection, hasAudioPerm);
+            engine.start(projection, hasAudioPerm);
+        } catch (Throwable t) {
+            String msg = t.getMessage();
+            reportError("Start failed: " + t.getClass().getSimpleName() + (msg != null ? " - " + msg : ""));
+            try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+            stopSelf();
+        }
     }
 
     private void stopRecording() {
