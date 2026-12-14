@@ -317,8 +317,8 @@ fun SettingsScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(PrismTokens.SurfaceElevated)
-                                            .border(1.dp, PrismTokens.Border, RoundedCornerShape(10.dp))
+                                            .background(PrismTokens.SurfaceRaised)
+                                            .border(1.dp, PrismTokens.Hairline, RoundedCornerShape(10.dp))
                                             .clickable { onPickCustomPillLogo() }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically
