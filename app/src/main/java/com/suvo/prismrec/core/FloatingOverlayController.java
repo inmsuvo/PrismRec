@@ -97,14 +97,16 @@ public final class FloatingOverlayController {
         }
     };
 
-    private final Runnable autoDimRunnable = () -> {
+    private final Runnable autoDimRunnable = this::performAutoDim;
+
+    private void performAutoDim() {
         if (!expanded && pillContainer != null) {
             RecorderConfig cfg = actions.getConfig();
             float targetAlpha = (cfg.pillVisibilityMode == RecorderConfig.PILL_MODE_GHOST_ERASE)
                 ? 1.0f : idleOpacity;
             pillContainer.animate().alpha(targetAlpha).setDuration(300).start();
         }
-    };
+    }
 
     public FloatingOverlayController(Context context, Actions actions) {
         this.context = context.getApplicationContext();
