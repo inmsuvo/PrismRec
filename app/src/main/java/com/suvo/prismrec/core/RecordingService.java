@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
@@ -56,6 +57,7 @@ public final class RecordingService extends Service {
     private FloatingOverlayController overlay;
     private RecorderConfig activeConfig;
     private boolean pillCurrentlyVisible = false;
+    private PowerManager.WakeLock wakeLock;
 
     public static void setStatusListener(StatusListener listener) {
         statusListener = listener;
@@ -165,6 +167,7 @@ public final class RecordingService extends Service {
                 hasAudioPerm = false;
             }
 
+            acquireWakeLock();
             lastErrorMsg = "Step 2: Acquiring MediaProjection";
             notifyListener();
 
@@ -409,8 +412,34 @@ public final class RecordingService extends Service {
         }
     }
 
+    private void acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PrismRec:RecordingLock");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire(4 * 60 * 60 * 1000L);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public void onDestroy() {
+        releaseWakeLock();
         if (overlay != null) {
             overlay.hide();
             overlay = null;

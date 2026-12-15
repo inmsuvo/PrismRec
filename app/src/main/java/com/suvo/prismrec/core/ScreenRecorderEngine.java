@@ -83,6 +83,10 @@ public final class ScreenRecorderEngine {
     private int audioTrackIndex = -1;
     private boolean muxerStarted = false;
     private boolean audioEnabled = false;
+    private long lastVideoPtsUs = -1L;
+    private long lastAudioPtsUs = -1L;
+    private long lastRenderPtsNs = -1L;
+    private long muxerWaitStartMs = 0L;
 
     private Thread renderThread;
     private Thread audioThread;
@@ -523,9 +527,17 @@ public final class ScreenRecorderEngine {
                         }
                     }
                     long ptsNs = Math.max(0L, nowNs - startNs - totalPausedNs);
+                    if (lastRenderPtsNs >= 0L && ptsNs <= lastRenderPtsNs) {
+                        ptsNs = lastRenderPtsNs + 1_000_000L;
+                    }
+                    lastRenderPtsNs = ptsNs;
                     updateCursorSuppression();
                     nativeEngine.renderFrame(texMatrix, ptsNs, dtSec);
-                    drainCodec(videoCodec, vInfo, true, false);
+                    try {
+                        drainCodec(videoCodec, vInfo, true, false);
+                    } catch (MediaCodec.CodecException ce) {
+                        if (!ce.isTransient()) throw ce;
+                    }
                 }
 
                 long nowMs = System.currentTimeMillis();
@@ -560,8 +572,11 @@ public final class ScreenRecorderEngine {
             errorMsg = t.getClass().getSimpleName() + (msg != null && !msg.isEmpty() ? ": " + msg : "");
         } finally {
             cleanupResources();
-            if (errorMsg == null && stoppedBySystem.get() && (System.currentTimeMillis() - startWallMs) < 1500L) {
-                errorMsg = "Android stopped MediaProjection immediately after launch";
+            if (errorMsg == null && stoppedBySystem.get()) {
+                long dur = System.currentTimeMillis() - startWallMs;
+                if (dur < 1500L) {
+                    errorMsg = "Android stopped MediaProjection immediately after launch";
+                }
             }
             if (errorMsg == null && outputFile != null && outputFile.exists() && outputFile.length() > 0) {
                 exportToMediaStore(outputFile);
@@ -718,10 +733,10 @@ public final class ScreenRecorderEngine {
                     ByteBuffer inBuf = audioCodec.getInputBuffer(inIdx);
                     if (inBuf != null) {
                         inBuf.clear();
-                        int bytesLen = count * 2;
+                        int bytesLen = Math.min(count * 2, inBuf.remaining());
                         inBuf.put(mixBytes, 0, bytesLen);
                         long ptsUs = (totalSamples * 1_000_000L) / (sampleRate * 2L);
-                        totalSamples += count;
+                        totalSamples += (bytesLen / 2);
                         audioCodec.queueInputBuffer(inIdx, 0, bytesLen, ptsUs, 0);
                     }
                 }
@@ -798,6 +813,13 @@ public final class ScreenRecorderEngine {
         synchronized (muxerLock) {
             if (muxerStarted || muxer == null) return;
             boolean videoReady = videoTrackIndex >= 0;
+            if (videoReady && muxerWaitStartMs == 0L) {
+                muxerWaitStartMs = System.currentTimeMillis();
+            }
+            boolean audioTimedOut = muxerWaitStartMs > 0L && (System.currentTimeMillis() - muxerWaitStartMs) > 1500L;
+            if (audioTimedOut && audioTrackIndex < 0) {
+                audioEnabled = false;
+            }
             boolean audioReady = !audioEnabled || audioTrackIndex >= 0;
             if (videoReady && audioReady) {
                 muxer.start();
@@ -828,12 +850,29 @@ public final class ScreenRecorderEngine {
                 ByteBuffer outBuf = codec.getOutputBuffer(status);
                 if (outBuf != null && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
                     synchronized (muxerLock) {
+                        if (!muxerStarted && muxer != null && isVideo && videoTrackIndex >= 0) {
+                            tryStartMuxer();
+                        }
                         if (muxerStarted && muxer != null) {
                             int track = isVideo ? videoTrackIndex : audioTrackIndex;
                             if (track >= 0) {
+                                if (isVideo) {
+                                    if (info.presentationTimeUs <= lastVideoPtsUs) {
+                                        info.presentationTimeUs = lastVideoPtsUs + 1L;
+                                    }
+                                    lastVideoPtsUs = info.presentationTimeUs;
+                                } else {
+                                    if (info.presentationTimeUs <= lastAudioPtsUs) {
+                                        info.presentationTimeUs = lastAudioPtsUs + 1L;
+                                    }
+                                    lastAudioPtsUs = info.presentationTimeUs;
+                                }
                                 outBuf.position(info.offset);
                                 outBuf.limit(info.offset + info.size);
-                                muxer.writeSampleData(track, outBuf, info);
+                                try {
+                                    muxer.writeSampleData(track, outBuf, info);
+                                } catch (Throwable ignored) {
+                                }
                             }
                         }
                     }

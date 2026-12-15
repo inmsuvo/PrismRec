@@ -14,14 +14,15 @@ import androidx.media3.effect.GlShaderProgram
 import kotlin.math.max
 
 /**
- * CapCut / Alight Motion-style Optical-Flow Directional Motion Blur for Media3.
+ * CapCut / RSMB-style Motion Blur for Media3 Transformer.
  *
- * Pipeline per frame:
- *  1. Quarter-res Lucas-Kanade 2x2 structure-tensor optical flow (raw curr vs raw prev).
- *  2. Quarter-res velocity tile-max dilation + smoothing (feathered streaks beyond moving edges).
- *  3. Full-res 15-tap symmetric directional shutter blur along each pixel's 2D motion vector
- *     + velocity-aligned temporal shutter blend, keeping stationary UI & text razor-sharp.
- *  4. Raw frame capture into prevRawFbo for next frame's optical flow.
+ * Uses 2-level Coarse-to-Fine Block-Matching Optical Flow (SAD) + 12-Sample Sub-Frame
+ * Warped Shutter Integration instead of single-scale gradient blur:
+ *  - Pass 1 (1/8 res): 5x5 coarse block-match search (+/-28px full-res) with strong static-pixel lock.
+ *  - Pass 2 (1/4 res): 3x3 fine refinement + confidence/occlusion gating (rejects noise & scene cuts).
+ *  - Pass 3 (full res): 12-sample bidirectional sub-frame shutter integration along the exact motion
+ *    vector. Static pixels have zero velocity and bypass blur completely (100% sharp, never mushy).
+ *  - Pass 4 (full res): Capture raw unblurred current frame for next frame's block match.
  */
 @OptIn(UnstableApi::class)
 class MotionBlurGlEffect(
@@ -29,7 +30,7 @@ class MotionBlurGlEffect(
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-        return OpticalFlowMotionBlurProgram(useHdr, strength.coerceIn(0.10f, 1.0f))
+        return BlockMatchMotionBlurProgram(useHdr, strength.coerceIn(0.10f, 1.0f))
     }
 
     override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean {
@@ -38,40 +39,42 @@ class MotionBlurGlEffect(
 }
 
 @OptIn(UnstableApi::class)
-private class OpticalFlowMotionBlurProgram(
+private class BlockMatchMotionBlurProgram(
     private val useHdr: Boolean,
     private val strength: Float
 ) : BaseGlShaderProgram(useHdr, /* texturePoolCapacity = */ 1) {
 
-    private val flowProgram: GlProgram
-    private val dilateProgram: GlProgram
-    private val blurProgram: GlProgram
+    private val coarseProgram: GlProgram
+    private val refineProgram: GlProgram
+    private val shutterProgram: GlProgram
     private val copyProgram: GlProgram
 
     private var frameW = 0
     private var frameH = 0
-    private var flowW = 0
-    private var flowH = 0
+    private var coarseW = 0
+    private var coarseH = 0
+    private var fineW = 0
+    private var fineH = 0
 
     private var prevRawTexId = 0
     private var prevRawFboId = 0
-    private var flowTexId = 0
-    private var flowFboId = 0
-    private var smoothFlowTexId = 0
-    private var smoothFlowFboId = 0
+    private var coarseFlowTexId = 0
+    private var coarseFlowFboId = 0
+    private var fineFlowTexId = 0
+    private var fineFlowFboId = 0
     private var hasPrevRaw = false
 
     init {
         try {
-            flowProgram = GlProgram(VERTEX_SHADER, FLOW_FRAGMENT_SHADER)
-            dilateProgram = GlProgram(VERTEX_SHADER, DILATE_FLOW_FRAGMENT_SHADER)
-            blurProgram = GlProgram(VERTEX_SHADER, DIRECTIONAL_BLUR_FRAGMENT_SHADER)
+            coarseProgram = GlProgram(VERTEX_SHADER, COARSE_BLOCK_MATCH_SHADER)
+            refineProgram = GlProgram(VERTEX_SHADER, FINE_REFINE_FLOW_SHADER)
+            shutterProgram = GlProgram(VERTEX_SHADER, SHUTTER_INTEGRATE_SHADER)
             copyProgram = GlProgram(VERTEX_SHADER, COPY_FRAGMENT_SHADER)
 
             val quad = GlUtil.getNormalizedCoordinateBounds()
-            flowProgram.setBufferAttribute("aFramePosition", quad, GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
-            dilateProgram.setBufferAttribute("aFramePosition", quad, GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
-            blurProgram.setBufferAttribute("aFramePosition", quad, GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
+            coarseProgram.setBufferAttribute("aFramePosition", quad, GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
+            refineProgram.setBufferAttribute("aFramePosition", quad, GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
+            shutterProgram.setBufferAttribute("aFramePosition", quad, GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
             copyProgram.setBufferAttribute("aFramePosition", quad, GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
         } catch (e: GlUtil.GlException) {
             throw VideoFrameProcessingException(e)
@@ -83,17 +86,19 @@ private class OpticalFlowMotionBlurProgram(
             releaseBuffers()
             frameW = inputWidth.coerceAtLeast(1)
             frameH = inputHeight.coerceAtLeast(1)
-            flowW = max(64, frameW / 4)
-            flowH = max(64, frameH / 4)
+            coarseW = max(48, frameW / 8)
+            coarseH = max(48, frameH / 8)
+            fineW = max(96, frameW / 4)
+            fineH = max(96, frameH / 4)
             try {
                 prevRawTexId = GlUtil.createTexture(frameW, frameH, useHdr)
                 prevRawFboId = GlUtil.createFboForTexture(prevRawTexId)
 
-                flowTexId = GlUtil.createTexture(flowW, flowH, false)
-                flowFboId = GlUtil.createFboForTexture(flowTexId)
+                coarseFlowTexId = GlUtil.createTexture(coarseW, coarseH, false)
+                coarseFlowFboId = GlUtil.createFboForTexture(coarseFlowTexId)
 
-                smoothFlowTexId = GlUtil.createTexture(flowW, flowH, false)
-                smoothFlowFboId = GlUtil.createFboForTexture(smoothFlowTexId)
+                fineFlowTexId = GlUtil.createTexture(fineW, fineH, false)
+                fineFlowFboId = GlUtil.createFboForTexture(fineFlowTexId)
 
                 hasPrevRaw = false
             } catch (e: GlUtil.GlException) {
@@ -109,48 +114,50 @@ private class OpticalFlowMotionBlurProgram(
             GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, savedFbo, 0)
 
             if (!hasPrevRaw) {
-                // First frame: pass through directly and store raw frame
                 GlUtil.focusFramebufferUsingCurrentContext(savedFbo[0], frameW, frameH)
                 copyProgram.use()
                 copyProgram.setSamplerTexIdUniform("uTex", inputTexId, 0)
                 copyProgram.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             } else {
-                // Pass 1: Quarter-res Lucas-Kanade 2D Optical Flow
-                GlUtil.focusFramebufferUsingCurrentContext(flowFboId, flowW, flowH)
-                flowProgram.use()
-                flowProgram.setSamplerTexIdUniform("uCurrTex", inputTexId, 0)
-                flowProgram.setSamplerTexIdUniform("uPrevTex", prevRawTexId, 1)
-                flowProgram.setFloatsUniform(
-                    "uStep",
-                    floatArrayOf(2.0f / flowW.toFloat(), 2.0f / flowH.toFloat())
-                )
-                flowProgram.bindAttributesAndUniforms()
+                val fullTexelX = 1.0f / frameW.toFloat()
+                val fullTexelY = 1.0f / frameH.toFloat()
+
+                // Pass 1: 1/8-res 5x5 Coarse Block Matching (+/-28px full-res range)
+                GlUtil.focusFramebufferUsingCurrentContext(coarseFlowFboId, coarseW, coarseH)
+                coarseProgram.use()
+                coarseProgram.setSamplerTexIdUniform("uCurrTex", inputTexId, 0)
+                coarseProgram.setSamplerTexIdUniform("uPrevTex", prevRawTexId, 1)
+                coarseProgram.setFloatsUniform("uFullTexel", floatArrayOf(fullTexelX, fullTexelY))
+                coarseProgram.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-                // Pass 2: Quarter-res Velocity Tile-Max Dilation + Smoothing
-                GlUtil.focusFramebufferUsingCurrentContext(smoothFlowFboId, flowW, flowH)
-                dilateProgram.use()
-                dilateProgram.setSamplerTexIdUniform("uFlowTex", flowTexId, 0)
-                dilateProgram.setFloatsUniform(
-                    "uTexel",
-                    floatArrayOf(1.5f / flowW.toFloat(), 1.5f / flowH.toFloat())
+                // Pass 2: 1/4-res 3x3 Fine Block Refinement + Spatial Coherence
+                GlUtil.focusFramebufferUsingCurrentContext(fineFlowFboId, fineW, fineH)
+                refineProgram.use()
+                refineProgram.setSamplerTexIdUniform("uCurrTex", inputTexId, 0)
+                refineProgram.setSamplerTexIdUniform("uPrevTex", prevRawTexId, 1)
+                refineProgram.setSamplerTexIdUniform("uCoarseFlow", coarseFlowTexId, 2)
+                refineProgram.setFloatsUniform("uFullTexel", floatArrayOf(fullTexelX, fullTexelY))
+                refineProgram.setFloatsUniform(
+                    "uCoarseTexel",
+                    floatArrayOf(1.0f / coarseW.toFloat(), 1.0f / coarseH.toFloat())
                 )
-                dilateProgram.bindAttributesAndUniforms()
+                refineProgram.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-                // Pass 3: Full-res 15-Tap Directional Shutter Blur into Media3 output FBO
+                // Pass 3: Full-res 12-Sample CapCut/RSMB Sub-Frame Shutter Integration
                 GlUtil.focusFramebufferUsingCurrentContext(savedFbo[0], frameW, frameH)
-                blurProgram.use()
-                blurProgram.setSamplerTexIdUniform("uCurrTex", inputTexId, 0)
-                blurProgram.setSamplerTexIdUniform("uPrevTex", prevRawTexId, 1)
-                blurProgram.setSamplerTexIdUniform("uFlowTex", smoothFlowTexId, 2)
-                blurProgram.setFloatUniform("uStrength", strength)
-                blurProgram.bindAttributesAndUniforms()
+                shutterProgram.use()
+                shutterProgram.setSamplerTexIdUniform("uCurrTex", inputTexId, 0)
+                shutterProgram.setSamplerTexIdUniform("uPrevTex", prevRawTexId, 1)
+                shutterProgram.setSamplerTexIdUniform("uFlowTex", fineFlowTexId, 2)
+                shutterProgram.setFloatUniform("uStrength", strength)
+                shutterProgram.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             }
 
-            // Pass 4: Store unblurred raw current frame into prevRawFboId for next frame
+            // Pass 4: Store raw unblurred current frame for next frame's block match
             GlUtil.focusFramebufferUsingCurrentContext(prevRawFboId, frameW, frameH)
             copyProgram.use()
             copyProgram.setSamplerTexIdUniform("uTex", inputTexId, 0)
@@ -158,7 +165,7 @@ private class OpticalFlowMotionBlurProgram(
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             hasPrevRaw = true
 
-            // Restore Media3 output FBO & viewport
+            // Restore Media3's output FBO & viewport
             GlUtil.focusFramebufferUsingCurrentContext(savedFbo[0], frameW, frameH)
         } catch (e: GlUtil.GlException) {
             throw VideoFrameProcessingException(e, presentationTimeUs)
@@ -167,9 +174,9 @@ private class OpticalFlowMotionBlurProgram(
 
     override fun release() {
         releaseBuffers()
-        try { flowProgram.delete() } catch (_: Throwable) {}
-        try { dilateProgram.delete() } catch (_: Throwable) {}
-        try { blurProgram.delete() } catch (_: Throwable) {}
+        try { coarseProgram.delete() } catch (_: Throwable) {}
+        try { refineProgram.delete() } catch (_: Throwable) {}
+        try { shutterProgram.delete() } catch (_: Throwable) {}
         try { copyProgram.delete() } catch (_: Throwable) {}
         super.release()
     }
@@ -179,10 +186,10 @@ private class OpticalFlowMotionBlurProgram(
         fun delTex(id: Int) { if (id != 0) try { GlUtil.deleteTexture(id) } catch (_: Throwable) {} }
         delFbo(prevRawFboId); prevRawFboId = 0
         delTex(prevRawTexId); prevRawTexId = 0
-        delFbo(flowFboId); flowFboId = 0
-        delTex(flowTexId); flowTexId = 0
-        delFbo(smoothFlowFboId); smoothFlowFboId = 0
-        delTex(smoothFlowTexId); smoothFlowTexId = 0
+        delFbo(coarseFlowFboId); coarseFlowFboId = 0
+        delTex(coarseFlowTexId); coarseFlowTexId = 0
+        delFbo(fineFlowFboId); fineFlowFboId = 0
+        delTex(fineFlowTexId); fineFlowTexId = 0
         hasPrevRaw = false
     }
 
@@ -196,120 +203,159 @@ private class OpticalFlowMotionBlurProgram(
             }
         """
 
-        // Pass 1: Regularized Lucas-Kanade 2x2 Optical Flow encoded in RGBA8
-        private const val FLOW_FRAGMENT_SHADER = """
+        // Pass 1: 5x5 Coarse Block Matching (SAD) with strong static-pixel lock.
+        // Encodes UV velocity in [-0.045, +0.045] into RGBA8 (r=vx, g=vy, b=confidence, a=1).
+        private const val COARSE_BLOCK_MATCH_SHADER = """
             precision mediump float;
             uniform sampler2D uCurrTex;
             uniform sampler2D uPrevTex;
-            uniform vec2 uStep;
+            uniform vec2 uFullTexel;
             varying vec2 vUv;
 
-            float luma(vec3 c) {
-                return dot(c, vec3(0.299, 0.587, 0.114));
+            float patchSad(vec2 uvCurr, vec2 uvPrev, vec2 pStep) {
+                vec3 c0 = texture2D(uCurrTex, uvCurr).rgb;
+                vec3 p0 = texture2D(uPrevTex, uvPrev).rgb;
+                float s = dot(abs(c0 - p0), vec3(0.3333));
+
+                vec2 ox = vec2(pStep.x, 0.0);
+                vec2 oy = vec2(0.0, pStep.y);
+                s += dot(abs(texture2D(uCurrTex, clamp(uvCurr + ox, 0.002, 0.998)).rgb -
+                             texture2D(uPrevTex, clamp(uvPrev + ox, 0.002, 0.998)).rgb), vec3(0.3333));
+                s += dot(abs(texture2D(uCurrTex, clamp(uvCurr - ox, 0.002, 0.998)).rgb -
+                             texture2D(uPrevTex, clamp(uvPrev - ox, 0.002, 0.998)).rgb), vec3(0.3333));
+                s += dot(abs(texture2D(uCurrTex, clamp(uvCurr + oy, 0.002, 0.998)).rgb -
+                             texture2D(uPrevTex, clamp(uvPrev + oy, 0.002, 0.998)).rgb), vec3(0.3333));
+                s += dot(abs(texture2D(uCurrTex, clamp(uvCurr - oy, 0.002, 0.998)).rgb -
+                             texture2D(uPrevTex, clamp(uvPrev - oy, 0.002, 0.998)).rgb), vec3(0.3333));
+                return s * 0.2;
             }
 
             void main() {
-                float sxx = 0.0;
-                float syy = 0.0;
-                float sxy = 0.0;
-                float sxt = 0.0;
-                float syt = 0.0;
-                vec2 ox = vec2(uStep.x, 0.0);
-                vec2 oy = vec2(0.0, uStep.y);
+                vec2 patchStep = uFullTexel * 5.0;
+                vec2 searchStep = uFullTexel * 12.0; // +/-24px full-res coarse grid
 
-                for (int dy = -1; dy <= 1; dy++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        vec2 p = clamp(vUv + vec2(float(dx), float(dy)) * uStep, vec2(0.002), vec2(0.998));
-                        float c0 = luma(texture2D(uCurrTex, p).rgb);
-                        float p0 = luma(texture2D(uPrevTex, p).rgb);
-                        float it = c0 - p0;
-
-                        float cx1 = luma(texture2D(uCurrTex, clamp(p + ox, vec2(0.002), vec2(0.998))).rgb);
-                        float cx0 = luma(texture2D(uCurrTex, clamp(p - ox, vec2(0.002), vec2(0.998))).rgb);
-                        float px1 = luma(texture2D(uPrevTex, clamp(p + ox, vec2(0.002), vec2(0.998))).rgb);
-                        float px0 = luma(texture2D(uPrevTex, clamp(p - ox, vec2(0.002), vec2(0.998))).rgb);
-                        float ix = 0.25 * ((cx1 - cx0) + (px1 - px0));
-
-                        float cy1 = luma(texture2D(uCurrTex, clamp(p + oy, vec2(0.002), vec2(0.998))).rgb);
-                        float cy0 = luma(texture2D(uCurrTex, clamp(p - oy, vec2(0.002), vec2(0.998))).rgb);
-                        float py1 = luma(texture2D(uPrevTex, clamp(p + oy, vec2(0.002), vec2(0.998))).rgb);
-                        float py0 = luma(texture2D(uPrevTex, clamp(p - oy, vec2(0.002), vec2(0.998))).rgb);
-                        float iy = 0.25 * ((cy1 - cy0) + (py1 - py0));
-
-                        sxx += ix * ix;
-                        syy += iy * iy;
-                        sxy += ix * iy;
-                        sxt += ix * it;
-                        syt += iy * it;
-                    }
+                // Evaluate zero-motion first: if pixel didn't change, lock strictly to (0,0)
+                float zeroSad = patchSad(vUv, vUv, patchStep);
+                if (zeroSad < 0.028) {
+                    gl_FragColor = vec4(0.5, 0.5, 0.0, 1.0);
+                    return;
                 }
 
-                float reg = 0.0022;
-                float a = sxx + reg;
-                float d = syy + reg;
-                float det = a * d - sxy * sxy;
-                vec2 flowSteps = vec2(0.0);
-                if (det > 0.000001) {
-                    flowSteps = vec2(-(d * sxt - sxy * syt), -(-sxy * sxt + a * syt)) / det;
-                }
-                // Convert step units to UV velocity
-                vec2 velUv = flowSteps * uStep;
-                float mag = length(velUv);
-                float gate = smoothstep(0.0006, 0.0024, mag);
-                velUv *= gate;
+                vec2 bestOffset = vec2(0.0);
+                float bestSad = zeroSad * 0.88; // Slight preference for zero motion to prevent flat-area drift
 
-                float maxVel = 0.042;
-                float clampedMag = min(length(velUv), maxVel);
-                if (length(velUv) > maxVel) {
-                    velUv = normalize(velUv) * maxVel;
-                }
-                vec2 enc = clamp(velUv / maxVel * 0.5 + 0.5, 0.0, 1.0);
-                float conf = clamp(clampedMag / 0.014, 0.0, 1.0);
-                gl_FragColor = vec4(enc, conf, 1.0);
-            }
-        """
-
-        // Pass 2: Velocity Tile-Max Dilation + Spatial Smoothing (CapCut / Alight Motion edge feathering)
-        private const val DILATE_FLOW_FRAGMENT_SHADER = """
-            precision mediump float;
-            uniform sampler2D uFlowTex;
-            uniform vec2 uTexel;
-            varying vec2 vUv;
-
-            void main() {
-                float maxVel = 0.042;
-                vec2 avgVel = vec2(0.0);
-                vec2 domVel = vec2(0.0);
-                float domLen = 0.0;
-                float avgConf = 0.0;
-
-                for (int dy = -1; dy <= 1; dy++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        vec2 uv = clamp(vUv + vec2(float(dx), float(dy)) * uTexel, vec2(0.002), vec2(0.998));
-                        vec4 s = texture2D(uFlowTex, uv);
-                        vec2 v = (s.rg * 2.0 - 1.0) * maxVel;
-                        float l = length(v);
-                        avgVel += v;
-                        avgConf += s.b;
-                        if (l > domLen) {
-                            domLen = l;
-                            domVel = v;
+                for (int dy = -2; dy <= 2; dy++) {
+                    for (int dx = -2; dx <= 2; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        vec2 off = vec2(float(dx), float(dy)) * searchStep;
+                        vec2 prevUv = clamp(vUv - off, vec2(0.004), vec2(0.996));
+                        // Slight penalty for extreme jumps to prefer coherent local motion
+                        float distPen = 0.003 * float(dx * dx + dy * dy);
+                        float sad = patchSad(vUv, prevUv, patchStep) + distPen;
+                        if (sad < bestSad) {
+                            bestSad = sad;
+                            bestOffset = off;
                         }
                     }
                 }
-                avgVel /= 9.0;
-                avgConf /= 9.0;
 
-                // Blend dominant velocity with local mean for clean silhouette streaks
-                vec2 finalVel = mix(avgVel, domVel, 0.58);
-                vec2 enc = clamp(finalVel / maxVel * 0.5 + 0.5, 0.0, 1.0);
-                float conf = clamp(max(avgConf, domLen / 0.014), 0.0, 1.0);
+                // Confidence: high only if matching shifted patch significantly beats static comparison
+                float improvement = zeroSad - bestSad;
+                float conf = smoothstep(0.015, 0.09, improvement) * (1.0 - smoothstep(0.18, 0.36, bestSad));
+                vec2 vel = bestOffset * conf;
+
+                float maxVel = 0.045;
+                vec2 enc = clamp(vel / maxVel * 0.5 + 0.5, 0.0, 1.0);
                 gl_FragColor = vec4(enc, conf, 1.0);
             }
         """
 
-        // Pass 3: 15-Tap Symmetric Directional Shutter Blur + Velocity-Aligned Temporal Blend
-        private const val DIRECTIONAL_BLUR_FRAGMENT_SHADER = """
+        // Pass 2: 1/4-res Spatial Smoothing + 3x3 Fine Block Refinement (+/-4px full-res)
+        private const val FINE_REFINE_FLOW_SHADER = """
+            precision mediump float;
+            uniform sampler2D uCurrTex;
+            uniform sampler2D uPrevTex;
+            uniform sampler2D uCoarseFlow;
+            uniform vec2 uFullTexel;
+            uniform vec2 uCoarseTexel;
+            varying vec2 vUv;
+
+            float patchSad(vec2 uvCurr, vec2 uvPrev, vec2 pStep) {
+                vec3 c0 = texture2D(uCurrTex, uvCurr).rgb;
+                vec3 p0 = texture2D(uPrevTex, uvPrev).rgb;
+                float s = dot(abs(c0 - p0), vec3(0.3333));
+
+                vec2 ox = vec2(pStep.x, 0.0);
+                vec2 oy = vec2(0.0, pStep.y);
+                s += dot(abs(texture2D(uCurrTex, clamp(uvCurr + ox, 0.002, 0.998)).rgb -
+                             texture2D(uPrevTex, clamp(uvPrev + ox, 0.002, 0.998)).rgb), vec3(0.3333));
+                s += dot(abs(texture2D(uCurrTex, clamp(uvCurr - ox, 0.002, 0.998)).rgb -
+                             texture2D(uPrevTex, clamp(uvPrev - ox, 0.002, 0.998)).rgb), vec3(0.3333));
+                s += dot(abs(texture2D(uCurrTex, clamp(uvCurr + oy, 0.002, 0.998)).rgb -
+                             texture2D(uPrevTex, clamp(uvPrev + oy, 0.002, 0.998)).rgb), vec3(0.3333));
+                s += dot(abs(texture2D(uCurrTex, clamp(uvCurr - oy, 0.002, 0.998)).rgb -
+                             texture2D(uPrevTex, clamp(uvPrev - oy, 0.002, 0.998)).rgb), vec3(0.3333));
+                return s * 0.2;
+            }
+
+            void main() {
+                float maxVel = 0.045;
+                // Spatially smooth coarse motion field (3x3 weighted) to remove isolated mismatches
+                vec2 baseVel = vec2(0.0);
+                float baseConf = 0.0;
+                float wSum = 0.0;
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        float w = (dx == 0 && dy == 0) ? 4.0 : 1.0;
+                        vec4 s = texture2D(uCoarseFlow, clamp(vUv + vec2(float(dx), float(dy)) * uCoarseTexel, 0.002, 0.998));
+                        baseVel += ((s.rg * 2.0 - 1.0) * maxVel) * w;
+                        baseConf += s.b * w;
+                        wSum += w;
+                    }
+                }
+                baseVel /= wSum;
+                baseConf /= wSum;
+
+                vec2 patchStep = uFullTexel * 2.5;
+                float zeroSad = patchSad(vUv, vUv, patchStep);
+                if (zeroSad < 0.024 && baseConf < 0.15) {
+                    gl_FragColor = vec4(0.5, 0.5, 0.0, 1.0);
+                    return;
+                }
+
+                // Fine 3x3 refinement around baseVel (+/-4px full-res)
+                vec2 fineStep = uFullTexel * 4.0;
+                vec2 bestVel = baseVel;
+                float bestSad = patchSad(vUv, clamp(vUv - baseVel, vec2(0.002), vec2(0.998)), patchStep);
+
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        vec2 cand = baseVel + vec2(float(dx), float(dy)) * fineStep;
+                        float sad = patchSad(vUv, clamp(vUv - cand, vec2(0.002), vec2(0.998)), patchStep);
+                        if (sad < bestSad) {
+                            bestSad = sad;
+                            bestVel = cand;
+                        }
+                    }
+                }
+
+                // Reject bad matches (occlusions / hard cuts) and preserve static areas
+                float gain = zeroSad - bestSad;
+                float conf = max(baseConf * 0.7, smoothstep(0.012, 0.075, gain)) * (1.0 - smoothstep(0.16, 0.32, bestSad));
+                if (length(bestVel) < uFullTexel.x * 2.0) {
+                    conf = 0.0;
+                    bestVel = vec2(0.0);
+                }
+
+                vec2 enc = clamp((bestVel * conf) / maxVel * 0.5 + 0.5, 0.0, 1.0);
+                gl_FragColor = vec4(enc, conf, 1.0);
+            }
+        """
+
+        // Pass 3: 12-Sample CapCut / RSMB Bidirectional Sub-Frame Shutter Integration.
+        // Averages warped sub-frames between prevFrame and currFrame along the exact motion trajectory.
+        private const val SHUTTER_INTEGRATE_SHADER = """
             precision mediump float;
             uniform sampler2D uCurrTex;
             uniform sampler2D uPrevTex;
@@ -319,43 +365,54 @@ private class OpticalFlowMotionBlurProgram(
 
             void main() {
                 vec4 curr = texture2D(uCurrTex, vUv);
-                vec4 flowSample = texture2D(uFlowTex, vUv);
-                float maxVel = 0.042;
-                vec2 velUv = (flowSample.rg * 2.0 - 1.0) * maxVel;
-                float velLen = length(velUv);
+                vec4 flow = texture2D(uFlowTex, vUv);
+                float maxVel = 0.045;
+                vec2 vel = (flow.rg * 2.0 - 1.0) * maxVel;
+                float conf = flow.b;
+                float speed = length(vel);
 
-                if (velLen < 0.0005) {
+                // Strictly untouched static pixels -> 100% razor sharp, never mushy/blurry!
+                if (conf < 0.06 || speed < 0.0014) {
                     gl_FragColor = curr;
                     return;
                 }
 
-                // Scale shutter streak length strongly like CapCut (0..100) / Alight Motion (Tune)
-                float shutterScale = 0.70 + uStrength * 1.65;
-                vec2 blurVec = velUv * shutterScale;
-                float blurLen = length(blurVec);
-                float maxBlur = 0.056;
-                if (blurLen > maxBlur) {
-                    blurVec = blurVec * (maxBlur / blurLen);
+                // Shutter angle scales smoothly with user strength (0.20..1.00)
+                float shutter = 0.35 + uStrength * 0.90;
+                vec2 vScaled = vel * shutter;
+                float maxTrail = 0.052;
+                float vLen = length(vScaled);
+                if (vLen > maxTrail) {
+                    vScaled *= (maxTrail / vLen);
                 }
 
+                // 12-sample bidirectional sub-frame integration (CapCut Blend + Blur physics)
                 vec3 accum = vec3(0.0);
-                float totalW = 0.0;
-                for (int i = -7; i <= 7; i++) {
-                    float t = float(i) / 7.0;
-                    float w = 1.0 - 0.52 * abs(t);
-                    vec2 suv = clamp(vUv + blurVec * t, vec2(0.001), vec2(0.999));
-                    accum += texture2D(uCurrTex, suv).rgb * w;
-                    totalW += w;
+                float wTotal = 0.0;
+                float blendAmt = 0.30 + uStrength * 0.45;
+
+                for (int i = 0; i < 12; i++) {
+                    // alpha spans 0.0 (curr frame) -> 1.0 (towards prev frame along motion path)
+                    float alpha = float(i) / 11.0;
+                    float centered = alpha - 0.5;
+
+                    // Crisp-core shutter kernel (stronger near current moment, smooth feather on trail)
+                    float w = 1.0 - 0.55 * abs(centered * 2.0);
+
+                    vec2 uvCurr = clamp(vUv - vScaled * centered, vec2(0.001), vec2(0.999));
+                    vec2 uvPrev = clamp(vUv + vScaled * (0.5 - centered), vec2(0.001), vec2(0.999));
+
+                    vec3 cSample = texture2D(uCurrTex, uvCurr).rgb;
+                    vec3 pSample = texture2D(uPrevTex, uvPrev).rgb;
+                    vec3 subFrame = mix(cSample, pSample, alpha * blendAmt);
+
+                    accum += subFrame * w;
+                    wTotal += w;
                 }
-                vec3 dirBlurred = accum / totalW;
 
-                // Subtle velocity-aligned temporal shutter continuity with prev frame
-                vec2 prevUv = clamp(vUv - blurVec * 0.32, vec2(0.001), vec2(0.999));
-                vec3 prevAligned = texture2D(uPrevTex, prevUv).rgb;
-                float temporalW = clamp(0.24 * uStrength * smoothstep(0.002, 0.012, velLen), 0.0, 0.28);
-                vec3 outRgb = mix(dirBlurred, prevAligned, temporalW);
-
-                gl_FragColor = vec4(outRgb, curr.a);
+                vec3 blurred = accum / wTotal;
+                float mixFactor = clamp(conf * (0.55 + 0.45 * uStrength), 0.0, 1.0);
+                gl_FragColor = vec4(mix(curr.rgb, blurred, mixFactor), curr.a);
             }
         """
 
